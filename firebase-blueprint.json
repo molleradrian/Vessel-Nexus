@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private authenticated operator profile isolated under the user's private subcollection.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Optional profile avatar URL.",
+          "maxLength": 1024
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": ["uid", "email", "displayName", "createdAt", "updatedAt"]
+    },
+    "DirectiveExecution": {
+      "title": "DirectiveExecution",
+      "description": "Immutable audit record of an autonomous directive pipeline execution from Aetherium Core AI.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "executionId": {
+          "type": "string",
+          "description": "Unique execution identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "directiveTitle": {
+          "type": "string",
+          "description": "Title of the executed directive.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "directiveCategory": {
+          "type": "string",
+          "description": "Operational category of the directive.",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "summary": {
+          "type": "string",
+          "description": "Execution summary returned by Aetherium Core AI.",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "canonToken": {
+          "type": "string",
+          "description": "Verification canon token issued upon execution.",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "coherenceScore": {
+          "type": "number",
+          "description": "Computed coherence percentage (0 to 100)."
+        },
+        "harmonicResonance": {
+          "type": "string",
+          "description": "Harmonic resonance telemetry string.",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "mode": {
+          "type": "string",
+          "description": "Execution engine mode (gemini_cloud or sovereign_local).",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of execution archival."
+        }
+      },
+      "required": [
+        "userId",
+        "executionId",
+        "directiveTitle",
+        "directiveCategory",
+        "summary",
+        "canonToken",
+        "coherenceScore",
+        "harmonicResonance",
+        "mode",
+        "createdAt"
+      ]
+    },
+    "TrajectorySnapshot": {
+      "title": "TrajectorySnapshot",
+      "description": "Saved Mission Trajectory Sandbox calibration preset for Utopia Planitia descent.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "label": {
+          "type": "string",
+          "description": "Operator-assigned snapshot label.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "penetrationDepth": {
+          "type": "number",
+          "description": "Target regolith penetration depth in meters."
+        },
+        "silicaMass": {
+          "type": "number",
+          "description": "Carbonized silica mass in kg."
+        },
+        "harmonicFreq": {
+          "type": "number",
+          "description": "Harmonic resonance frequency in Hz."
+        },
+        "entryAngle": {
+          "type": "number",
+          "description": "Atmospheric entry corridor angle in degrees."
+        },
+        "coherenceScore": {
+          "type": "number",
+          "description": "Computed trajectory coherence percentage."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the snapshot was saved."
+        }
+      },
+      "required": [
+        "userId",
+        "label",
+        "penetrationDepth",
+        "silicaMass",
+        "harmonicFreq",
+        "entryAngle",
+        "coherenceScore",
+        "createdAt"
+      ]
+    },
+    "ObservxProgress": {
+      "title": "ObservxProgress",
+      "description": "Synchronized checklist progression state for ObservX Feedback & Testing Mechanics.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedTaskIds": {
+          "type": "array",
+          "description": "Bounded list of completed task identifiers (max 50 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest checklist update."
+        }
+      },
+      "required": ["userId", "completedTaskIds", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Private PII-isolated operator profile readable and writable only by the verified owner."
+    },
+    "/users/{userId}/directive_executions/{execId}": {
+      "schema": {
+        "$ref": "#/entities/DirectiveExecution"
+      },
+      "description": "Archive of autonomous directive runs triggered by the operator."
+    },
+    "/users/{userId}/trajectory_snapshots/{snapshotId}": {
+      "schema": {
+        "$ref": "#/entities/TrajectorySnapshot"
+      },
+      "description": "Saved orbital trajectory & regolith calibration presets."
+    },
+    "/users/{userId}/progress/observx": {
+      "schema": {
+        "$ref": "#/entities/ObservxProgress"
+      },
+      "description": "Operator's synchronized ObservX feedback & testing checklist progress."
+    }
+  }
+}

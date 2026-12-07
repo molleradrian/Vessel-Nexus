@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Terminal, X, ChevronDown, ChevronUp, Trash2, Activity, Sparkles, Shield, Radio } from 'lucide-react';
+import { Terminal, X, ChevronDown, ChevronUp, Trash2, Activity, Sparkles, Shield, Radio, Download } from 'lucide-react';
 
 export interface LogEvent {
   id: string;
@@ -50,6 +50,20 @@ export const SystemEventLog: React.FC<SystemEventLogProps> = ({
     }
   }, [isOpen, logs]);
 
+  const handleDownloadLogs = () => {
+    if (logs.length === 0) return;
+    const jsonStr = JSON.stringify(logs, null, 2);
+    const blob = new Blob([jsonStr], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vessel_nexus_logs_${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   const getTypeStyle = (type: LogEvent['type']) => {
     switch (type) {
       case 'phase':
@@ -92,6 +106,15 @@ export const SystemEventLog: React.FC<SystemEventLogProps> = ({
               </div>
 
               <div className="flex items-center gap-1.5">
+                {logs.length > 0 && (
+                  <button
+                    onClick={handleDownloadLogs}
+                    className="p-1 rounded hover:bg-zinc-800 text-zinc-500 hover:text-emerald-400 transition-colors"
+                    title="Download Logs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 {onClearLogs && logs.length > 0 && (
                   <button
                     onClick={onClearLogs}

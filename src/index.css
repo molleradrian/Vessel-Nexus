@@ -1,19 +1,125 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
 :root {
   color-scheme: dark;
+  --bg-obsidian: #090a0f;
+  --bg-dashboard: #090d11;
+  --bg-slate-card: #0d131a;
+  --border-slate: #1e293b;
+  --accent-emerald: #10b981;
+  --accent-emerald-bright: #34d399;
+  --accent-gold: #d99b38;
+  --badge-crimson-bg: rgba(239, 68, 68, 0.12);
+  --badge-crimson-border: #991b1b;
+  --badge-crimson-text: #f87171;
 }
 
 body {
-  @apply bg-zinc-950 text-zinc-200 selection:bg-emerald-500/30;
+  background-color: var(--bg-obsidian);
+  color: #e2e8f0;
   font-family: var(--font-sans);
+  letter-spacing: 0.005em;
+}
+
+::selection {
+  background-color: rgba(16, 185, 129, 0.28);
+  color: #f8fafc;
 }
 
 .font-mono {
   font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.nexus-dashboard {
+  background-color: var(--bg-dashboard);
+  border: 1px solid var(--border-slate);
+}
+
+.slate-panel {
+  background-color: var(--bg-slate-card);
+  border: 1px solid var(--border-slate);
+}
+
+.timer-box {
+  background-color: var(--bg-slate-card);
+  border: 1px solid var(--border-slate);
+  border-radius: 8px;
+  padding: 12px;
+}
+
+.badge-immutable {
+  background-color: var(--badge-crimson-bg);
+  border: 1px solid var(--badge-crimson-border);
+  color: var(--badge-crimson-text);
+  border-radius: 6px;
+  padding: 4px 10px;
+}
+
+.axiom-item-active {
+  background-color: rgba(16, 185, 129, 0.12);
+  border: 1px solid var(--accent-emerald);
+  color: var(--accent-emerald-bright);
+}
+
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: #090a0f;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+.hud-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(9, 13, 17, 0.85);
+  backdrop-filter: blur(8px);
+  z-index: 150;
+}
+
+.nexus-console-modal {
+  background: #0d131a;
+  border: 1px solid #10b981;
+  border-radius: 12px;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
+}
+
+.telemetry-stream {
+  background: #090d11;
+  border: 1px solid #1e293b;
+  border-radius: 8px;
+}
+
+.telemetry-stream p {
+  color: #a1a1aa;
+  font-family: var(--font-mono);
+}
+
+.console-input {
+  background: #090d11;
+  color: #34d399;
+  border: 1px solid #1e293b;
+  border-radius: 9999px;
+}
+
+.console-input:focus {
+  outline: none;
+  border-color: #10b981;
+  box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
 }

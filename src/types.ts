@@ -16,6 +16,7 @@ export interface MissionVector {
   target_date: string;
   status: string;
   strategic_goal: string;
+  coordinates?: string;
 }
 
 export interface ProjectDetails {

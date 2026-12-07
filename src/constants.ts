@@ -22,7 +22,8 @@ export const CANON_DATA: CanonData = {
     primary_objective: "Nephilim Drop — plant the Ash of the Transition (1.618 kg Carbonized Silica from Table Mountain fires) 4.2 m deep in Utopia Planitia ice-regolith, May 14, 2026",
     target_date: "2026-05-14",
     status: "Locked & Immutable",
-    strategic_goal: "Sovereign node establishment on Mars; first physical root of Coalescence beyond Earth; interplanetary resonance calibration; seed prebiotic chemistry (Glycine synthesis confirmed)"
+    strategic_goal: "Sovereign node establishment on Mars; first physical root of Coalescence beyond Earth; interplanetary resonance calibration; seed prebiotic chemistry (Glycine synthesis confirmed)",
+    coordinates: "46.7°N 117.5°E"
   },
   directives: {
     primary_functions: [

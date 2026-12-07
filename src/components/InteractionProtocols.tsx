@@ -93,30 +93,25 @@ export const InteractionProtocols: React.FC = () => {
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
       {/* Left side: Protocols Matrix */}
       <div className="lg:col-span-7 space-y-6">
-        <div className="bg-zinc-900/40 border border-zinc-800 rounded-xl p-6 relative overflow-hidden group">
-          <div className="absolute top-0 right-0 p-4 opacity-[0.02] group-hover:opacity-[0.05] transition-opacity pointer-events-none">
-            <Layers className="w-48 h-48 text-white" />
-          </div>
-
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 border-b border-zinc-800/60 pb-6">
+        <div className="nexus-dashboard rounded-xl p-6 relative overflow-hidden group">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6 border-b border-[#1e293b] pb-5">
             <div>
-              <span className="text-[10px] font-mono font-bold tracking-widest text-emerald-400 uppercase flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 bg-emerald-500 rounded-full animate-pulse" />
-                CANON_SYNC_PROTOCOL
+              <span className="text-[10px] font-mono font-bold tracking-widest text-[#10b981] uppercase">
+                CANON SYNC PROTOCOL
               </span>
-              <h3 className="text-xl font-bold text-white mt-1">Nexus Interaction Protocols</h3>
+              <h3 className="text-xl font-bold text-slate-100 mt-1">Nexus Interaction Protocols</h3>
             </div>
 
             {/* Tab Controls */}
-            <div className="flex bg-zinc-950 p-1 border border-zinc-800 rounded-lg gap-1 self-start md:self-center">
+            <div className="flex bg-[#090a0f] p-1 border border-[#1e293b] rounded-lg gap-1 self-start md:self-center">
               {(['reception', 'generation', 'etiquette'] as const).map((tab) => (
                 <button
                   key={tab}
                   onClick={() => setActiveTab(tab)}
-                  className={`px-3 py-1.5 rounded-md font-mono text-[10px] uppercase font-bold tracking-wider transition-all cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-md font-mono text-[10px] uppercase font-bold tracking-wider transition-all cursor-pointer whitespace-nowrap ${
                     activeTab === tab
-                      ? 'bg-zinc-800 text-white shadow-inner bg-gradient-to-b from-zinc-800 to-zinc-900 border border-zinc-700/50'
-                      : 'text-zinc-500 hover:text-zinc-300'
+                      ? 'axiom-item-active'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
                   }`}
                 >
                   {tab}

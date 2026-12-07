@@ -1,7 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import { 
-  getAuth, 
   signInWithPopup, 
   GoogleAuthProvider, 
   onAuthStateChanged, 
@@ -30,11 +28,7 @@ import {
   X,
   Loader2
 } from 'lucide-react';
-import firebaseConfig from '../../firebase-applet-config.json';
-
-// Initialize Firebase App
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
-const auth = getAuth(app);
+import { auth } from '../firebase';
 
 // Provider with Drive Scopes requested by user
 const provider = new GoogleAuthProvider();

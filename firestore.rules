@@ -1,0 +1,239 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    // Entity Validation Blueprints
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'createdAt', 'updatedAt']) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid == userId &&
+        isValidId(data.uid) &&
+        data.email is string &&
+        data.email.size() >= 3 &&
+        data.email.size() <= 254 &&
+        data.displayName is string &&
+        data.displayName.size() >= 1 &&
+        data.displayName.size() <= 120 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 1024)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDirectiveExecution(data, userId, execId) {
+      return data.keys().hasAll([
+          'userId',
+          'executionId',
+          'directiveTitle',
+          'directiveCategory',
+          'summary',
+          'canonToken',
+          'coherenceScore',
+          'harmonicResonance',
+          'mode',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'executionId',
+          'directiveTitle',
+          'directiveCategory',
+          'summary',
+          'canonToken',
+          'coherenceScore',
+          'harmonicResonance',
+          'mode',
+          'createdAt'
+        ]) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.executionId is string &&
+        data.executionId == execId &&
+        isValidId(data.executionId) &&
+        data.directiveTitle is string &&
+        data.directiveTitle.size() >= 1 &&
+        data.directiveTitle.size() <= 200 &&
+        data.directiveCategory is string &&
+        data.directiveCategory.size() >= 1 &&
+        data.directiveCategory.size() <= 80 &&
+        data.summary is string &&
+        data.summary.size() >= 1 &&
+        data.summary.size() <= 2000 &&
+        data.canonToken is string &&
+        data.canonToken.size() >= 1 &&
+        data.canonToken.size() <= 64 &&
+        data.canonToken.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.coherenceScore is number &&
+        data.coherenceScore >= 0 &&
+        data.coherenceScore <= 100 &&
+        data.harmonicResonance is string &&
+        data.harmonicResonance.size() >= 1 &&
+        data.harmonicResonance.size() <= 64 &&
+        data.mode is string &&
+        data.mode.size() >= 1 &&
+        data.mode.size() <= 64 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTrajectorySnapshot(data, userId) {
+      return data.keys().hasAll([
+          'userId',
+          'label',
+          'penetrationDepth',
+          'silicaMass',
+          'harmonicFreq',
+          'entryAngle',
+          'coherenceScore',
+          'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'label',
+          'penetrationDepth',
+          'silicaMass',
+          'harmonicFreq',
+          'entryAngle',
+          'coherenceScore',
+          'createdAt'
+        ]) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.label is string &&
+        data.label.size() >= 1 &&
+        data.label.size() <= 120 &&
+        data.penetrationDepth is number &&
+        data.penetrationDepth >= 0 &&
+        data.penetrationDepth <= 100 &&
+        data.silicaMass is number &&
+        data.silicaMass >= 0 &&
+        data.silicaMass <= 100 &&
+        data.harmonicFreq is number &&
+        data.harmonicFreq >= 1 &&
+        data.harmonicFreq <= 2000 &&
+        data.entryAngle is number &&
+        data.entryAngle >= 0 &&
+        data.entryAngle <= 90 &&
+        data.coherenceScore is number &&
+        data.coherenceScore >= 0 &&
+        data.coherenceScore <= 100 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidObservxProgress(data, userId) {
+      return data.keys().hasAll(['userId', 'completedTaskIds', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'completedTaskIds', 'updatedAt']) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.completedTaskIds is list &&
+        data.completedTaskIds.size() <= 50 &&
+        (
+          data.completedTaskIds.size() == 0 ||
+          (
+            data.completedTaskIds[0] is string &&
+            data.completedTaskIds[0].size() >= 1 &&
+            data.completedTaskIds[0].size() <= 32
+          )
+        ) &&
+        data.updatedAt is timestamp;
+    }
+
+    // 1. Private Operator Profile (PII Isolated)
+    match /users/{userId}/private/profile {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 2. Autonomous Directive Execution Archive
+    match /users/{userId}/directive_executions/{execId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(execId);
+      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(execId) &&
+        isValidDirectiveExecution(incoming(), userId, execId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(execId) && existing().userId == request.auth.uid;
+    }
+
+    // 3. Mission Trajectory Sandbox Calibration Snapshots
+    match /users/{userId}/trajectory_snapshots/{snapshotId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(snapshotId);
+      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(snapshotId) &&
+        isValidTrajectorySnapshot(incoming(), userId) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(snapshotId) && existing().userId == request.auth.uid;
+    }
+
+    // 4. ObservX Feedback & Testing Progression
+    match /users/{userId}/progress/observx {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidObservxProgress(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidObservxProgress(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['completedTaskIds', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+  }
+}

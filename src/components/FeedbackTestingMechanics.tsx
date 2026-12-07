@@ -16,6 +16,19 @@ import {
   Sparkles,
   ClipboardCheck
 } from 'lucide-react';
+import {
+  doc,
+  onSnapshot,
+  setDoc,
+  serverTimestamp
+} from 'firebase/firestore';
+import {
+  db,
+  handleFirestoreError,
+  OperationType,
+  BLUEPRINT_LIMITS
+} from '../firebase';
+import { useFirebase } from '../contexts/FirebaseContext';
 
 interface Task {
   id: string;
@@ -162,6 +175,41 @@ const FeedbackTestingMechanics: React.FC = () => {
   });
 
   const [schemaCopied, setSchemaCopied] = useState<boolean>(false);
+  const { user, authReady } = useFirebase();
+
+  // Sync ObservX progress with Firestore when signed in with verified email
+  useEffect(() => {
+    if (!authReady || !user || !user.emailVerified) {
+      return;
+    }
+
+    const docPath = `users/${user.uid}/progress/observx`;
+    const progressRef = doc(db, 'users', user.uid, 'progress', 'observx');
+
+    const unsubscribe = onSnapshot(
+      progressRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          const remoteIds: string[] = Array.isArray(data.completedTaskIds) ? data.completedTaskIds : [];
+          const nextMap: Record<string, boolean> = {};
+          stages.forEach((stage) => {
+            [...stage.leftTasks, ...stage.rightTasks].forEach((t) => {
+              const checked = remoteIds.includes(t.id);
+              nextMap[t.id] = checked;
+              localStorage.setItem(`observx-task-${t.id}`, String(checked));
+            });
+          });
+          setCheckedTasks(nextMap);
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, docPath);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [authReady, user]);
 
   const toggleStage = (id: number, idx: number) => {
     setExpandedStages(prev => {
@@ -175,7 +223,29 @@ const FeedbackTestingMechanics: React.FC = () => {
     setCheckedTasks(prev => {
       const nextChecked = !prev[taskId];
       localStorage.setItem(`observx-task-${taskId}`, String(nextChecked));
-      return { ...prev, [taskId]: nextChecked };
+      const updated = { ...prev, [taskId]: nextChecked };
+
+      if (user && user.emailVerified) {
+        const completedTaskIds = Object.entries(updated)
+          .filter(([, isDone]) => Boolean(isDone))
+          .map(([id]) => id.slice(0, BLUEPRINT_LIMITS.TASK_ID_MAX_LENGTH))
+          .slice(0, BLUEPRINT_LIMITS.COMPLETED_TASKS_MAX_ITEMS);
+
+        const docPath = `users/${user.uid}/progress/observx`;
+        setDoc(
+          doc(db, 'users', user.uid, 'progress', 'observx'),
+          {
+            userId: user.uid,
+            completedTaskIds,
+            updatedAt: serverTimestamp(),
+          },
+          { merge: true }
+        ).catch((error) => {
+          handleFirestoreError(error, OperationType.WRITE, docPath);
+        });
+      }
+
+      return updated;
     });
   };
 
@@ -238,7 +308,7 @@ CREATE TABLE IF NOT EXISTS test_runs (
           <div className="flex items-center gap-2">
             <span className="text-sm font-semibold text-zinc-200">Overall Progress Progression</span>
             <span className="inline-flex items-center gap-1.5 text-[10px] font-mono px-2 py-0.5 rounded-md bg-zinc-800/70 border border-zinc-700/80 text-zinc-300">
-              <Activity className="size-3 text-cyan-400 stroke-[3px]" /> Live sync • localStorage
+              <Activity className="size-3 text-cyan-400 stroke-[3px]" /> {user ? 'Live sync • Firestore' : 'Live sync • localStorage'}
             </span>
           </div>
           <span className="text-sm font-mono text-zinc-300 font-bold bg-zinc-950 px-2.5 py-1 rounded-md border border-zinc-800">

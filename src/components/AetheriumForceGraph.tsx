@@ -17,8 +17,12 @@ import {
   CheckCircle2, 
   ArrowRight,
   Filter,
-  X
+  X,
+  Radio,
+  Sparkles,
+  Activity
 } from 'lucide-react';
+import { LogEvent } from './SystemEventLog';
 
 export interface GraphNode extends d3.SimulationNodeDatum {
   id: string;
@@ -47,7 +51,51 @@ const GROUP_COLORS = {
   action: '#f43f5e'      // Rose
 };
 
-export const AetheriumForceGraph: React.FC = () => {
+// Pulse category color mapping reacting to system events
+export const EVENT_PULSE_COLORS: Record<string, string> = {
+  phase: '#a855f7',    // Purple / Resonance Phase Shift
+  view: '#38bdf8',     // Cyan / View Shift
+  system: '#10b981',   // Emerald / Sovereign Ground
+  action: '#f43f5e',   // Rose / Kinetic Action Dispatch
+  alert: '#f59e0b',    // Amber / Warning / Alert
+  warning: '#f59e0b',
+  error: '#ef4444'     // Red / Disruption
+};
+
+export interface ActivePulse {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  progress: number; // 0.0 to 1.0
+  speed: number;    // increment per frame
+  color: string;
+  category: string;
+  size: number;
+  label?: string;
+  rippled?: boolean;
+}
+
+export interface NodeAbsorptionRipple {
+  id: string;
+  nodeId: string;
+  x: number;
+  y: number;
+  color: string;
+  birthTime: number;
+  duration: number;
+  startRadius: number;
+  maxRadius: number;
+}
+
+export interface AetheriumForceGraphProps {
+  eventLogs?: LogEvent[];
+  onTriggerEvent?: (type: LogEvent['type'], message: string, code?: string) => void;
+}
+
+export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({ 
+  eventLogs = [], 
+  onTriggerEvent 
+}) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -58,6 +106,15 @@ export const AetheriumForceGraph: React.FC = () => {
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [isSimulating, setIsSimulating] = useState<boolean>(true);
   const [isAutoCyclingNodes, setIsAutoCyclingNodes] = useState<boolean>(false);
+  const [isStreamingEnabled, setIsStreamingEnabled] = useState<boolean>(true);
+  const [activePulseCount, setActivePulseCount] = useState<number>(0);
+
+  // References for streaming pulses and ripples
+  const pulseLayerRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
+  const rippleLayerRef = useRef<d3.Selection<SVGGElement, unknown, null, undefined> | null>(null);
+  const pulsesRef = useRef<ActivePulse[]>([]);
+  const ripplesRef = useRef<NodeAbsorptionRipple[]>([]);
+  const lastProcessedLogIdRef = useRef<string | null>(null);
 
   // Build Graph Nodes and Links from CANON_DATA and PROPOSED_ACTIONS
   const { initialNodes, initialLinks } = useMemo(() => {
@@ -331,6 +388,22 @@ export const AetheriumForceGraph: React.FC = () => {
     feMerge.append('feMergeNode').attr('in', 'coloredBlur');
     feMerge.append('feMergeNode').attr('in', 'SourceGraphic');
 
+    // Glow filter for streaming data particles
+    const pulseFilter = defs.append('filter')
+      .attr('id', 'pulse-glow')
+      .attr('x', '-100%')
+      .attr('y', '-100%')
+      .attr('width', '300%')
+      .attr('height', '300%');
+
+    pulseFilter.append('feGaussianBlur')
+      .attr('stdDeviation', '3')
+      .attr('result', 'glow');
+
+    const pMerge = pulseFilter.append('feMerge');
+    pMerge.append('feMergeNode').attr('in', 'glow');
+    pMerge.append('feMergeNode').attr('in', 'SourceGraphic');
+
     // Container Group for Zoom/Pan
     const g = svg.append('g').attr('class', 'main-graph-group');
 
@@ -367,6 +440,14 @@ export const AetheriumForceGraph: React.FC = () => {
       .attr('stroke-opacity', 0.6)
       .attr('stroke-width', 1.5)
       .attr('stroke-dasharray', d => (d.label === 'simulates' || d.label === 'upgrades') ? '4 3' : 'none');
+
+    // Streaming data pulses layer (between links and nodes)
+    const pulseLayer = g.append('g').attr('class', 'pulse-layer');
+    pulseLayerRef.current = pulseLayer;
+
+    // Absorption ripple shockwaves layer
+    const rippleLayer = g.append('g').attr('class', 'ripple-layer');
+    rippleLayerRef.current = rippleLayer;
 
     // Render Nodes Group
     const nodeGroup = g.append('g').attr('class', 'nodes');
@@ -461,6 +542,8 @@ export const AetheriumForceGraph: React.FC = () => {
 
     return () => {
       simulation.stop();
+      pulseLayerRef.current = null;
+      rippleLayerRef.current = null;
     };
   }, [initialNodes, initialLinks]);
 
@@ -524,6 +607,325 @@ export const AetheriumForceGraph: React.FC = () => {
       });
 
   }, [selectedNodeId, hoveredNodeId, highlightedNodeIds, filteredNodeIds]);
+
+  // Emit data pulse packet along links based on event keywords and type
+  const spawnPulsesForEvent = useCallback((event: LogEvent) => {
+    const color = EVENT_PULSE_COLORS[event.type] || '#10b981';
+    const textToMatch = `${event.message} ${event.code || ''}`.toLowerCase();
+
+    // Match relevant nodes based on content keywords
+    const matchedNodeIds: string[] = [];
+    
+    if (textToMatch.includes('boot') || textToMatch.includes('immutable')) {
+      matchedNodeIds.push('1+1=1', 'core_vessels', 'axiom_0');
+    }
+    if (textToMatch.includes('aco') || textToMatch.includes('phase') || textToMatch.includes('cycle') || textToMatch.includes('resonance')) {
+      matchedNodeIds.push('dir_resonance_calibration', 'dir_the_great_coalescence', 'axiom_1');
+    }
+    if (textToMatch.includes('utopia') || textToMatch.includes('planitia') || textToMatch.includes('nephilim') || textToMatch.includes('trajectory')) {
+      matchedNodeIds.push('mission_nephilim', 'dir_utopia_planitia_bloom', 'ACT-002');
+    }
+    if (textToMatch.includes('directive') || textToMatch.includes('dispatch')) {
+      matchedNodeIds.push('1+1=1', 'dir_sovereign_integration', 'dir_catalytic_emergence');
+    }
+    if (textToMatch.includes('crt') || textToMatch.includes('ripple')) {
+      matchedNodeIds.push('proj_crt', 'dir_semantic_hardening');
+    }
+    if (textToMatch.includes('breathe') || textToMatch.includes('zero-point')) {
+      matchedNodeIds.push('proj_i_am_breathe', 'dir_the_zero-point_mandate');
+    }
+    if (textToMatch.includes('triode') || textToMatch.includes('academy')) {
+      matchedNodeIds.push('proj_delta_triode', 'proj_academy_modules');
+    }
+    if (textToMatch.includes('aether') || textToMatch.includes('ai') || textToMatch.includes('core')) {
+      matchedNodeIds.push('proj_aether_extension', '1+1=1');
+    }
+    if (textToMatch.includes('view') || textToMatch.includes('rotate')) {
+      matchedNodeIds.push('1+1=1', 'core_vessels');
+    }
+
+    // Identify candidate links in the topology that connect to/from the matched nodes
+    let candidateLinks: GraphLink[] = [];
+    if (matchedNodeIds.length > 0) {
+      candidateLinks = initialLinks.filter(l => {
+        const sId = typeof l.source === 'object' ? (l.source as GraphNode).id : (l.source as string);
+        const tId = typeof l.target === 'object' ? (l.target as GraphNode).id : (l.target as string);
+        return matchedNodeIds.includes(sId) || matchedNodeIds.includes(tId);
+      });
+    }
+
+    // Fallback: pick a link randomly from initialLinks
+    if (candidateLinks.length === 0 && initialLinks.length > 0) {
+      const randIdx = Math.floor(Math.random() * initialLinks.length);
+      candidateLinks = [initialLinks[randIdx]];
+    }
+
+    // Spawn 1 to 2 cascading packets
+    const linksToPulse = candidateLinks.slice(0, 2);
+    linksToPulse.forEach((link, idx) => {
+      const sId = typeof link.source === 'object' ? (link.source as GraphNode).id : (link.source as string);
+      const tId = typeof link.target === 'object' ? (link.target as GraphNode).id : (link.target as string);
+
+      setTimeout(() => {
+        if (pulsesRef.current.length > 25) return; // Prevent excessive accumulation
+        pulsesRef.current.push({
+          id: `pulse-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sourceId: sId,
+          targetId: tId,
+          progress: 0,
+          speed: 0.012 + Math.random() * 0.008,
+          color,
+          category: event.type,
+          size: event.type === 'action' ? 4.5 : 3.5,
+          label: event.code
+        });
+      }, idx * 120);
+    });
+  }, [initialLinks]);
+
+  // Animation frame loop for streaming pulses and absorption ripples
+  useEffect(() => {
+    let animId: number;
+    let lastMetricUpdate = 0;
+
+    const animate = (timestamp: number) => {
+      animId = requestAnimationFrame(animate);
+
+      if (!pulseLayerRef.current || !rippleLayerRef.current) return;
+
+      const nodes = simulationRef.current?.nodes() || [];
+      const nodePos = new Map<string, { x: number; y: number; radius: number; color: string }>();
+      nodes.forEach(n => {
+        if (n.x !== undefined && n.y !== undefined) {
+          nodePos.set(n.id, { x: n.x, y: n.y, radius: n.radius, color: n.color });
+        }
+      });
+
+      // 1. Process and render ripples
+      const now = performance.now();
+      ripplesRef.current = ripplesRef.current.filter(r => (now - r.birthTime) < r.duration);
+
+      const rippleData = ripplesRef.current.map(r => {
+        const livePos = nodePos.get(r.nodeId);
+        const cx = livePos ? livePos.x : r.x;
+        const cy = livePos ? livePos.y : r.y;
+        const elapsed = now - r.birthTime;
+        const t = Math.min(1, elapsed / r.duration);
+        const radius = r.startRadius + (r.maxRadius - r.startRadius) * t;
+        const opacity = (1 - t) * 0.85;
+        return {
+          id: r.id,
+          cx,
+          cy,
+          radius,
+          opacity,
+          color: r.color
+        };
+      });
+
+      const ripSel = rippleLayerRef.current.selectAll<SVGCircleElement, any>('.ripple-item')
+        .data(rippleData, d => d.id);
+
+      ripSel.exit().remove();
+
+      ripSel.enter()
+        .append('circle')
+        .attr('class', 'ripple-item')
+        .attr('fill', 'none')
+        .merge(ripSel)
+        .attr('cx', d => d.cx)
+        .attr('cy', d => d.cy)
+        .attr('r', d => d.radius)
+        .attr('stroke', d => d.color)
+        .attr('stroke-width', 2)
+        .attr('stroke-opacity', d => d.opacity);
+
+      // 2. Advance and render pulses if streaming is active
+      if (isStreamingEnabled) {
+        pulsesRef.current.forEach(p => {
+          p.progress += p.speed;
+
+          // When pulse arrives at destination, trigger ripple
+          if (p.progress >= 1 && !p.rippled) {
+            p.rippled = true;
+            const dest = nodePos.get(p.targetId);
+            if (dest) {
+              ripplesRef.current.push({
+                id: `rip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                nodeId: p.targetId,
+                x: dest.x,
+                y: dest.y,
+                color: p.color,
+                birthTime: performance.now(),
+                duration: 650,
+                startRadius: dest.radius + 2,
+                maxRadius: dest.radius + 24
+              });
+            }
+          }
+        });
+
+        pulsesRef.current = pulsesRef.current.filter(p => p.progress < 1);
+      }
+
+      // Map pulse data for D3 join
+      const pulseData = pulsesRef.current.map(p => {
+        const src = nodePos.get(p.sourceId);
+        const dst = nodePos.get(p.targetId);
+        if (!src || !dst) return null;
+
+        const x = src.x + (dst.x - src.x) * p.progress;
+        const y = src.y + (dst.y - src.y) * p.progress;
+
+        const trailP = Math.max(0, p.progress - 0.05);
+        const tx = src.x + (dst.x - src.x) * trailP;
+        const ty = src.y + (dst.y - src.y) * trailP;
+
+        return {
+          id: p.id,
+          x,
+          y,
+          tx,
+          ty,
+          color: p.color,
+          size: p.size
+        };
+      }).filter(Boolean);
+
+      const pSel = pulseLayerRef.current.selectAll<SVGGElement, any>('.pulse-item')
+        .data(pulseData, d => d.id);
+
+      pSel.exit().remove();
+
+      const pEnter = pSel.enter().append('g').attr('class', 'pulse-item');
+      pEnter.append('circle').attr('class', 'pulse-trail');
+      pEnter.append('circle').attr('class', 'pulse-core');
+      pEnter.append('circle').attr('class', 'pulse-spark');
+
+      const pMerged = pEnter.merge(pSel);
+      pMerged.select('.pulse-trail')
+        .attr('cx', d => d.tx)
+        .attr('cy', d => d.ty)
+        .attr('r', d => d.size * 0.65)
+        .attr('fill', d => d.color)
+        .attr('opacity', 0.4);
+
+      pMerged.select('.pulse-core')
+        .attr('cx', d => d.x)
+        .attr('cy', d => d.y)
+        .attr('r', d => d.size)
+        .attr('fill', d => d.color)
+        .attr('opacity', 0.95)
+        .attr('filter', 'url(#pulse-glow)');
+
+      pMerged.select('.pulse-spark')
+        .attr('cx', d => d.x)
+        .attr('cy', d => d.y)
+        .attr('r', d => d.size * 0.4)
+        .attr('fill', '#ffffff')
+        .attr('opacity', 1);
+
+      // Throttled UI counter update (every ~200ms)
+      if (timestamp - lastMetricUpdate > 200) {
+        lastMetricUpdate = timestamp;
+        setActivePulseCount(pulsesRef.current.length);
+      }
+    };
+
+    animId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(animId);
+  }, [isStreamingEnabled]);
+
+  // React to new incoming system events from SystemEventLog
+  useEffect(() => {
+    if (!isStreamingEnabled || !eventLogs || eventLogs.length === 0) return;
+
+    const latest = eventLogs[eventLogs.length - 1];
+    if (latest && latest.id !== lastProcessedLogIdRef.current) {
+      lastProcessedLogIdRef.current = latest.id;
+      spawnPulsesForEvent(latest);
+    }
+  }, [eventLogs, isStreamingEnabled, spawnPulsesForEvent]);
+
+  // Subtle ambient pulse generator to keep graph visually alive during idle
+  useEffect(() => {
+    if (!isStreamingEnabled) return;
+
+    const ambientInterval = setInterval(() => {
+      if (pulsesRef.current.length < 2 && initialLinks.length > 0) {
+        const randLink = initialLinks[Math.floor(Math.random() * initialLinks.length)];
+        const sId = typeof randLink.source === 'object' ? (randLink.source as GraphNode).id : (randLink.source as string);
+        const tId = typeof randLink.target === 'object' ? (randLink.target as GraphNode).id : (randLink.target as string);
+
+        pulsesRef.current.push({
+          id: `ambient-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sourceId: sId,
+          targetId: tId,
+          progress: 0,
+          speed: 0.009 + Math.random() * 0.006,
+          color: '#10b981',
+          category: 'system',
+          size: 3.2
+        });
+      }
+    }, 3800);
+
+    return () => clearInterval(ambientInterval);
+  }, [isStreamingEnabled, initialLinks]);
+
+  // Manual Pulse Emission Trigger
+  const handleEmitManualPulse = () => {
+    if (selectedNodeId) {
+      const neighbors = adjacencyMap.get(selectedNodeId);
+      if (neighbors && neighbors.size > 1) {
+        let count = 0;
+        neighbors.forEach(neighborId => {
+          if (neighborId !== selectedNodeId && count < 4) {
+            pulsesRef.current.push({
+              id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              sourceId: selectedNodeId,
+              targetId: neighborId,
+              progress: 0,
+              speed: 0.015,
+              color: '#38bdf8', // Cyan optical pulse
+              category: 'view',
+              size: 4.2,
+              label: 'MANUAL_PING'
+            });
+            count++;
+          }
+        });
+        onTriggerEvent?.('action', `Manual topology pulse broadcast from ${selectedNodeId}`, 'PULSE_BROADCAST');
+        return;
+      }
+    }
+
+    // Default: pulse out from 1+1=1 to connected constructs
+    const primaryLinks = initialLinks.filter(l => {
+      const sId = typeof l.source === 'object' ? (l.source as GraphNode).id : (l.source as string);
+      return sId === '1+1=1';
+    });
+
+    primaryLinks.slice(0, 3).forEach((link, i) => {
+      const sId = typeof link.source === 'object' ? (link.source as GraphNode).id : (link.source as string);
+      const tId = typeof link.target === 'object' ? (link.target as GraphNode).id : (link.target as string);
+      setTimeout(() => {
+        pulsesRef.current.push({
+          id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          sourceId: sId,
+          targetId: tId,
+          progress: 0,
+          speed: 0.014 + Math.random() * 0.006,
+          color: '#f43f5e', // Kinetic Rose
+          category: 'action',
+          size: 4.5,
+          label: 'DISPATCH_PING'
+        });
+      }, i * 140);
+    });
+
+    onTriggerEvent?.('action', 'Manual quantum pulse dispatched from Law 1+1=1 across primary axioms', 'PULSE_MANUAL');
+  };
 
   // Controls Handlers
   const handleZoomIn = () => {
@@ -599,7 +1001,7 @@ export const AetheriumForceGraph: React.FC = () => {
             Interactive System Force Graph
           </h2>
           <p className="text-zinc-400 text-xs mt-1">
-            Explore topological relationships between <span className="text-emerald-400 font-mono">Philosophy Axioms</span>, <span className="text-purple-400 font-mono">Core Directives</span>, <span className="text-amber-400 font-mono">Active Projects</span>, and <span className="text-rose-400 font-mono">High-Leverage Actions</span>.
+            Explore topological relationships between <span className="text-emerald-400 font-mono">Philosophy Axioms</span>, <span className="text-purple-400 font-mono">Core Directives</span>, <span className="text-amber-400 font-mono">Active Projects</span>, and <span className="text-rose-400 font-mono">High-Leverage Actions</span> with real-time data pulse visualization.
           </p>
         </div>
 
@@ -620,6 +1022,11 @@ export const AetheriumForceGraph: React.FC = () => {
           <div className="flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shadow-[0_0_6px_rgba(244,63,94,0.5)]" />
             <span className="text-zinc-300">Actions/Mission</span>
+          </div>
+          <div className="h-3 w-[1px] bg-zinc-800 my-auto hidden sm:block" />
+          <div className="flex items-center gap-1.5 text-zinc-400">
+            <span className={`w-2 h-2 rounded-full ${isStreamingEnabled ? 'bg-emerald-400 animate-ping' : 'bg-zinc-600'}`} />
+            <span className="text-zinc-300 font-semibold">{activePulseCount} active {activePulseCount === 1 ? 'pulse' : 'pulses'}</span>
           </div>
         </div>
       </div>
@@ -644,9 +1051,9 @@ export const AetheriumForceGraph: React.FC = () => {
           ))}
         </div>
 
-        {/* Search Input & Reset */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex-1 sm:w-64">
+        {/* Search Input, Pulse Controls & Reset */}
+        <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative flex-1 sm:w-56 min-w-[140px]">
             <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
@@ -665,17 +1072,41 @@ export const AetheriumForceGraph: React.FC = () => {
             )}
           </div>
 
+          {/* Streaming Toggle Button */}
+          <button
+            onClick={() => setIsStreamingEnabled(!isStreamingEnabled)}
+            title={isStreamingEnabled ? "Pause Streaming Pulses" : "Resume Streaming Pulses"}
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 cursor-pointer ${
+              isStreamingEnabled 
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_8px_rgba(16,185,129,0.2)]' 
+                : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'
+            }`}
+          >
+            <Radio className={`w-3.5 h-3.5 ${isStreamingEnabled ? 'text-emerald-400 animate-pulse' : ''}`} />
+            <span>{isStreamingEnabled ? 'STREAM: ON' : 'STREAM: OFF'}</span>
+          </button>
+
+          {/* Emit Test Pulse Button */}
+          <button
+            onClick={handleEmitManualPulse}
+            title="Inject Test Data Pulse Across Matrix"
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 bg-zinc-950 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 hover:bg-zinc-900 cursor-pointer shadow-sm active:scale-95"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+            <span>EMIT PULSE</span>
+          </button>
+
           <button
             onClick={() => setIsAutoCyclingNodes(!isAutoCyclingNodes)}
             title="Auto Cycle Node Focus"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 ${
+            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 cursor-pointer ${
               isAutoCyclingNodes 
                 ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-[0_0_10px_rgba(16,185,129,0.2)]' 
                 : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
             }`}
           >
             <Compass className={`w-3.5 h-3.5 ${isAutoCyclingNodes ? 'animate-spin text-emerald-400' : ''}`} />
-            <span>{isAutoCyclingNodes ? 'CYCLING NODES' : 'AUTO CYCLE'}</span>
+            <span>{isAutoCyclingNodes ? 'CYCLING' : 'AUTO CYCLE'}</span>
           </button>
 
           <button
@@ -701,6 +1132,14 @@ export const AetheriumForceGraph: React.FC = () => {
             ref={svgRef}
             className="w-full h-full cursor-grab active:cursor-grabbing"
           />
+
+          {/* Real-time Streaming Telemetry HUD */}
+          <div className="absolute top-4 right-4 flex items-center gap-2 bg-zinc-950/80 border border-zinc-800/90 px-2.5 py-1.5 rounded-xl backdrop-blur-md text-[10px] font-mono text-zinc-300 pointer-events-none shadow-lg">
+            <span className={`w-2 h-2 rounded-full ${isStreamingEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'}`} />
+            <span>{isStreamingEnabled ? 'STREAM: LIVE' : 'STREAM: PAUSED'}</span>
+            <span className="text-zinc-600">·</span>
+            <span className="text-emerald-400 font-semibold">{activePulseCount} {activePulseCount === 1 ? 'PKT' : 'PKTS'}</span>
+          </div>
 
           {/* Floating Zoom & Simulation Controls */}
           <div className="absolute bottom-4 left-4 flex items-center gap-1.5 bg-zinc-900/90 border border-zinc-800 p-1.5 rounded-xl backdrop-blur-md font-mono text-[10px] text-zinc-400 shadow-xl">
