@@ -200,6 +200,82 @@
         }
       },
       "required": ["userId", "completedTaskIds", "updatedAt"]
+    },
+    "Day2ActionsProgress": {
+      "title": "Day2ActionsProgress",
+      "description": "Synchronized checklist progression state for Day 2 high-leverage action items and tactical milestones.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "completedActionIds": {
+          "type": "array",
+          "description": "Bounded list of accomplished Day 2 action and milestone identifiers (max 50 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest Day 2 checklist update."
+        }
+      },
+      "required": ["userId", "completedActionIds", "updatedAt"]
+    },
+    "Day2CustomAction": {
+      "title": "Day2CustomAction",
+      "description": "Operator-created Day 2 high-leverage action checklist item.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actionId": {
+          "type": "string",
+          "description": "Unique custom action identifier.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short action title.",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional action details.",
+          "maxLength": 600
+        },
+        "leverage": {
+          "type": "string",
+          "description": "Action leverage tier.",
+          "enum": ["Critical", "High", "Essential"]
+        },
+        "completed": {
+          "type": "boolean",
+          "description": "Whether the action has been accomplished."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the custom action was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the custom action was last updated."
+        }
+      },
+      "required": ["userId", "actionId", "title", "description", "leverage", "completed", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -226,6 +302,18 @@
         "$ref": "#/entities/ObservxProgress"
       },
       "description": "Operator's synchronized ObservX feedback & testing checklist progress."
+    },
+    "/users/{userId}/progress/day2_actions": {
+      "schema": {
+        "$ref": "#/entities/Day2ActionsProgress"
+      },
+      "description": "Operator's synchronized Day 2 high-leverage actions checklist progress."
+    },
+    "/users/{userId}/day2_custom_actions/{actionId}": {
+      "schema": {
+        "$ref": "#/entities/Day2CustomAction"
+      },
+      "description": "Operator-defined Day 2 high-leverage checklist action items."
     }
   }
 }

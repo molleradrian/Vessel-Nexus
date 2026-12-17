@@ -287,6 +287,9 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
 
         {/* Modal Window */}
         <motion.div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Search Vessel Nexus canon, directives, and projects"
           initial={{ opacity: 0, scale: 0.96, y: -20 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: -20 }}
@@ -295,24 +298,27 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         >
           {/* Top Search Bar */}
           <div className="relative flex items-center px-4 py-3.5 border-b border-zinc-800 bg-zinc-900/60">
-            <Search className="w-5 h-5 text-emerald-400 shrink-0 mr-3 animate-pulse" />
+            <Search className="w-5 h-5 text-emerald-400 shrink-0 mr-3 animate-pulse" aria-hidden="true" />
             <input
               ref={inputRef}
               type="text"
               value={query}
               onChange={e => setQuery(e.target.value)}
+              aria-label="Search Canon sync, philosophy, directives, projects, or terms"
               placeholder="Search Canon sync, philosophy, directives, projects, or terms..."
               className="w-full bg-transparent text-sm sm:text-base text-zinc-100 placeholder-zinc-500 font-mono focus:outline-none"
             />
             {query ? (
               <button
+                type="button"
                 onClick={() => setQuery('')}
-                className="p-1 rounded-md text-zinc-400 hover:text-white transition-colors"
+                aria-label="Clear search query"
+                className="p-1 rounded-md text-zinc-400 hover:text-white transition-colors cursor-pointer"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             ) : (
-              <div className="flex items-center gap-1 font-mono text-[10px] text-zinc-500 bg-zinc-900 px-2 py-1 rounded border border-zinc-800">
+              <div className="flex items-center gap-1 font-mono text-[10px] text-zinc-500 bg-zinc-900 px-2 py-1 rounded border border-zinc-800" aria-hidden="true">
                 <Command className="w-3 h-3" />
                 <span>K</span>
               </div>
@@ -322,6 +328,8 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
           {/* Search Results List */}
           <div
             ref={listRef}
+            role="listbox"
+            aria-label="Search results"
             className="max-h-[380px] overflow-y-auto p-2 space-y-1 scrollbar-thin scrollbar-thumb-zinc-800"
           >
             {filteredResults.length === 0 ? (
@@ -333,7 +341,10 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
               filteredResults.map((item, idx) => {
                 const isSelected = idx === selectedIndex;
                 return (
-                  <div
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isSelected}
                     key={item.id}
                     onClick={() => handleSelectResult(item)}
                     onMouseEnter={() => setSelectedIndex(idx)}
@@ -374,11 +385,12 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
                     </div>
 
                     <ArrowRight
+                      aria-hidden="true"
                       className={`w-4 h-4 shrink-0 my-auto transition-transform ${
                         isSelected ? 'text-emerald-400 translate-x-1' : 'text-zinc-700'
                       }`}
                     />
-                  </div>
+                  </button>
                 );
               })
             )}

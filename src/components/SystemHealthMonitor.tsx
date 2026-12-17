@@ -13,10 +13,11 @@ import {
   X,
   Server,
   Zap,
-  Gauge
+  Gauge,
+  FileSpreadsheet
 } from 'lucide-react';
 
-interface HealthData {
+export interface HealthData {
   memory: {
     usedMB: number;
     totalMB: number;
@@ -79,13 +80,23 @@ const Sparkline: React.FC<{
   );
 };
 
+export const CPU_WARNING_THRESHOLD = 85;
+export const MEMORY_WARNING_THRESHOLD = 90;
+
 export const SystemHealthMonitor: React.FC<{
   className?: string;
   showInFooter?: boolean;
-}> = ({ className = '', showInFooter = true }) => {
+  onTelemetryUpdate?: (snapshot: HealthData) => void;
+  onExportCsv?: () => void;
+}> = ({ className = '', showInFooter = true, onTelemetryUpdate, onExportCsv }) => {
   const [isExpanded, setIsExpanded] = useState(false);
   const [refreshInterval, setRefreshInterval] = useState<number>(2000);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [dismissedAlerts, setDismissedAlerts] = useState<{ cpu: boolean; memory: boolean }>({
+    cpu: false,
+    memory: false,
+  });
+  const [diagnosticAlertOverride, setDiagnosticAlertOverride] = useState<'none' | 'cpu' | 'memory' | 'both'>('none');
 
   // Core Telemetry State
   const [telemetry, setTelemetry] = useState<HealthData>({
@@ -155,7 +166,7 @@ export const SystemHealthMonitor: React.FC<{
 
         setTelemetry(prev => {
           const newHist = [...prev.cpu.history.slice(-14), approxLoad];
-          const status = approxLoad > 75 ? 'high' : approxLoad > 40 ? 'elevated' : 'nominal';
+          const status = approxLoad > CPU_WARNING_THRESHOLD ? 'high' : approxLoad > 50 ? 'elevated' : 'nominal';
           return {
             ...prev,
             cpu: {
@@ -223,7 +234,7 @@ export const SystemHealthMonitor: React.FC<{
         const avgMs = Math.round(newLatHist.reduce((a, b) => a + b, 0) / newLatHist.length);
 
         const latStatus = rtt < 60 ? 'optimal' : rtt < 150 ? 'normal' : rtt < 300 ? 'elevated' : 'degraded';
-        const memStatus = memPercent > 80 ? 'critical' : memPercent > 50 ? 'elevated' : 'nominal';
+        const memStatus = memPercent > MEMORY_WARNING_THRESHOLD ? 'critical' : memPercent > 70 ? 'elevated' : 'nominal';
 
         return {
           ...prev,
@@ -270,6 +281,70 @@ export const SystemHealthMonitor: React.FC<{
       setIsRefreshing(false);
     }
   }, []);
+
+  // Compute effective telemetry (applying diagnostic override only when explicitly toggled)
+  const effectiveCpuLoad =
+    diagnosticAlertOverride === 'cpu' || diagnosticAlertOverride === 'both'
+      ? Math.max(91, telemetry.cpu.loadPercent)
+      : telemetry.cpu.loadPercent;
+  const effectiveCpuStatus: HealthData['cpu']['status'] =
+    effectiveCpuLoad > CPU_WARNING_THRESHOLD ? 'high' : effectiveCpuLoad > 50 ? 'elevated' : 'nominal';
+
+  const effectiveMemPercent =
+    diagnosticAlertOverride === 'memory' || diagnosticAlertOverride === 'both'
+      ? Math.max(94, telemetry.memory.percent)
+      : telemetry.memory.percent;
+  const effectiveMemUsedMB =
+    diagnosticAlertOverride === 'memory' || diagnosticAlertOverride === 'both'
+      ? Math.round((telemetry.memory.limitMB * (effectiveMemPercent / 100)) * 10) / 10
+      : telemetry.memory.usedMB;
+  const effectiveMemStatus: HealthData['memory']['status'] =
+    effectiveMemPercent > MEMORY_WARNING_THRESHOLD ? 'critical' : effectiveMemPercent > 70 ? 'elevated' : 'nominal';
+
+  const isCpuWarning = effectiveCpuLoad > CPU_WARNING_THRESHOLD;
+  const isMemoryWarning = effectiveMemPercent > MEMORY_WARNING_THRESHOLD;
+  const hasAnyWarning = isCpuWarning || isMemoryWarning;
+
+  // Reset dismissed alert state automatically once metric recovers below threshold
+  useEffect(() => {
+    if (!isCpuWarning && dismissedAlerts.cpu) {
+      setDismissedAlerts(prev => ({ ...prev, cpu: false }));
+    }
+    if (!isMemoryWarning && dismissedAlerts.memory) {
+      setDismissedAlerts(prev => ({ ...prev, memory: false }));
+    }
+  }, [isCpuWarning, isMemoryWarning, dismissedAlerts.cpu, dismissedAlerts.memory]);
+
+  const showCpuBanner = isCpuWarning && !dismissedAlerts.cpu;
+  const showMemoryBanner = isMemoryWarning && !dismissedAlerts.memory;
+  const hasHiddenWarning = (isCpuWarning && dismissedAlerts.cpu) || (isMemoryWarning && dismissedAlerts.memory);
+  const activeWarningCount = (isCpuWarning ? 1 : 0) + (isMemoryWarning ? 1 : 0);
+
+  // Notify parent whenever effective telemetry updates
+  useEffect(() => {
+    onTelemetryUpdate?.({
+      ...telemetry,
+      cpu: {
+        ...telemetry.cpu,
+        loadPercent: effectiveCpuLoad,
+        status: effectiveCpuStatus,
+      },
+      memory: {
+        ...telemetry.memory,
+        usedMB: effectiveMemUsedMB,
+        percent: effectiveMemPercent,
+        status: effectiveMemStatus,
+      },
+    });
+  }, [
+    telemetry,
+    effectiveCpuLoad,
+    effectiveCpuStatus,
+    effectiveMemUsedMB,
+    effectiveMemPercent,
+    effectiveMemStatus,
+    onTelemetryUpdate,
+  ]);
 
   // Interval trigger for periodic health heartbeat
   useEffect(() => {
@@ -323,11 +398,138 @@ export const SystemHealthMonitor: React.FC<{
     return `${mins}m ${seconds % 60}s`;
   };
 
+  const cycleDiagnosticTest = () => {
+    setDismissedAlerts({ cpu: false, memory: false });
+    setDiagnosticAlertOverride(prev => {
+      if (prev === 'none') return 'cpu';
+      if (prev === 'cpu') return 'memory';
+      if (prev === 'memory') return 'both';
+      return 'none';
+    });
+  };
+
   return (
     <div className={`relative font-mono text-xs ${className}`}>
+      {/* Visual Warning Banners (Triggered when CPU > 85% or Memory > 90%) */}
+      <AnimatePresence>
+        {(showCpuBanner || showMemoryBanner) && (
+          <motion.div
+            initial={{ opacity: 0, y: 8, height: 0 }}
+            animate={{ opacity: 1, y: 0, height: 'auto' }}
+            exit={{ opacity: 0, y: 8, height: 0 }}
+            transition={{ duration: 0.2, ease: 'easeOut' }}
+            className="mb-2.5 space-y-2 overflow-hidden"
+            role="alert"
+            aria-live="assertive"
+          >
+            {showCpuBanner && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-rose-950/90 border border-rose-500/60 shadow-[0_0_20px_rgba(244,63,94,0.2)] text-rose-100 backdrop-blur-md">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <div className="p-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 shrink-0 mt-0.5 sm:mt-0">
+                    <AlertTriangle className="w-4 h-4 animate-pulse" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-rose-200 tracking-tight">
+                        CPU Load Warning: {effectiveCpuLoad}%
+                      </span>
+                      <span className="text-[10px] text-rose-300/90">
+                        Exceeds {CPU_WARNING_THRESHOLD}% threshold · {telemetry.cpu.fps} FPS
+                      </span>
+                      {diagnosticAlertOverride === 'cpu' || diagnosticAlertOverride === 'both' ? (
+                        <span className="text-[10px] text-amber-300 font-semibold">
+                          (Test Simulation)
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-rose-200/80 mt-0.5">
+                      Main-thread compute contention detected. Frame scheduling may degrade.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-1.5 shrink-0">
+                  {!isExpanded && (
+                    <button
+                      type="button"
+                      onClick={() => setIsExpanded(true)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      Inspect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAlerts(prev => ({ ...prev, cpu: true }))}
+                    aria-label="Dismiss CPU load warning"
+                    className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-300 hover:text-white transition-colors cursor-pointer"
+                    title="Dismiss warning"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showMemoryBanner && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-950/90 border border-rose-500/70 shadow-[0_0_20px_rgba(245,158,11,0.2)] text-amber-50 backdrop-blur-md">
+                <div className="flex items-start sm:items-center gap-2.5">
+                  <div className="p-1.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-rose-300 shrink-0 mt-0.5 sm:mt-0">
+                    <AlertTriangle className="w-4 h-4 animate-pulse" aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-rose-200 tracking-tight">
+                        Memory Spike Warning: {effectiveMemPercent}%
+                      </span>
+                      <span className="text-[10px] text-amber-200/90">
+                        Exceeds {MEMORY_WARNING_THRESHOLD}% threshold · {effectiveMemUsedMB} / {telemetry.memory.limitMB} MB
+                      </span>
+                      {diagnosticAlertOverride === 'memory' || diagnosticAlertOverride === 'both' ? (
+                        <span className="text-[10px] text-amber-300 font-semibold">
+                          (Test Simulation)
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-amber-100/80 mt-0.5">
+                      Heap utilization approaching limit. Consider closing unused views or exporting logs.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-1.5 shrink-0">
+                  {!isExpanded && (
+                    <button
+                      type="button"
+                      onClick={() => setIsExpanded(true)}
+                      className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-rose-100 text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      Inspect
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setDismissedAlerts(prev => ({ ...prev, memory: true }))}
+                    aria-label="Dismiss memory spike warning"
+                    className="p-1 rounded-lg hover:bg-rose-500/20 text-rose-200 hover:text-white transition-colors cursor-pointer"
+                    title="Dismiss warning"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Mini-Widget Persistent Bar */}
       <div 
-        className="w-full bg-zinc-950/90 border border-zinc-800/90 hover:border-zinc-700/90 rounded-xl px-3.5 py-2.5 transition-all shadow-md backdrop-blur-md"
+        className={`w-full bg-zinc-950/90 border rounded-xl px-3.5 py-2.5 transition-all shadow-md backdrop-blur-md ${
+          hasAnyWarning
+            ? 'border-rose-500/60 shadow-[0_0_20px_rgba(244,63,94,0.16)]'
+            : 'border-zinc-800/90 hover:border-zinc-700/90'
+        }`}
         role="region"
         aria-label="System Health Monitor"
       >
@@ -335,8 +537,16 @@ export const SystemHealthMonitor: React.FC<{
           {/* Left: Identifier & Health Summary */}
           <div className="flex items-center gap-2.5 shrink-0">
             <div className="relative flex items-center justify-center">
-              <span className={`w-2 h-2 rounded-full ${getStatusBg(telemetry.latency.status)} ${telemetry.server.online ? 'animate-pulse' : ''}`} />
-              <span className={`absolute -inset-0.5 rounded-full ${getStatusBg(telemetry.latency.status)} opacity-30 blur-[2px]`} />
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  hasAnyWarning ? 'bg-rose-500' : getStatusBg(telemetry.latency.status)
+                } ${telemetry.server.online ? 'animate-pulse' : ''}`}
+              />
+              <span
+                className={`absolute -inset-0.5 rounded-full ${
+                  hasAnyWarning ? 'bg-rose-500' : getStatusBg(telemetry.latency.status)
+                } opacity-30 blur-[2px]`}
+              />
             </div>
             
             <div className="flex items-center gap-1.5">
@@ -344,8 +554,18 @@ export const SystemHealthMonitor: React.FC<{
                 SYSTEM HEALTH
               </span>
               <span className="text-zinc-600">/</span>
-              <span className={`text-[10px] font-bold uppercase tracking-wider ${getStatusColor(telemetry.latency.status)}`}>
-                {telemetry.server.online ? telemetry.latency.status : 'OFFLINE'}
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider ${
+                  hasAnyWarning
+                    ? 'text-rose-400'
+                    : getStatusColor(telemetry.latency.status)
+                }`}
+              >
+                {!telemetry.server.online
+                  ? 'OFFLINE'
+                  : hasAnyWarning
+                  ? 'THRESHOLD ALERT'
+                  : telemetry.latency.status}
               </span>
             </div>
           </div>
@@ -353,32 +573,56 @@ export const SystemHealthMonitor: React.FC<{
           {/* Center: Live 3-Pillar Telemetry Metrics */}
           <div className="flex flex-wrap items-center gap-2 sm:gap-4 text-[11px] text-zinc-400">
             {/* 1. RAM / Memory */}
-            <div className="flex items-center gap-2 bg-zinc-900/80 border border-zinc-850 px-2.5 py-1 rounded-lg">
-              <HardDrive className="w-3.5 h-3.5 text-zinc-400" />
+            <div
+              className={`flex items-center gap-2 border px-2.5 py-1 rounded-lg transition-colors ${
+                isMemoryWarning
+                  ? 'bg-rose-950/40 border-rose-500/60 text-rose-200'
+                  : 'bg-zinc-900/80 border-zinc-850'
+              }`}
+            >
+              {isMemoryWarning ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 animate-pulse" aria-hidden="true" />
+              ) : (
+                <HardDrive className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              )}
               <div className="flex items-center gap-1.5">
-                <span className="text-zinc-500 font-medium">RAM</span>
-                <span className="text-zinc-200 font-semibold">{telemetry.memory.usedMB} MB</span>
+                <span className={isMemoryWarning ? 'text-rose-300 font-semibold' : 'text-zinc-500 font-medium'}>
+                  RAM
+                </span>
+                <span className="text-zinc-200 font-semibold">{effectiveMemUsedMB} MB</span>
                 <span className="text-zinc-600">·</span>
-                <span className={getStatusColor(telemetry.memory.status)}>
-                  {telemetry.memory.percent}%
+                <span className={getStatusColor(effectiveMemStatus)}>
+                  {effectiveMemPercent}%
                 </span>
               </div>
               {/* Micro visual meter */}
               <div className="w-8 h-1 bg-zinc-800 rounded-full overflow-hidden hidden md:block">
                 <div 
-                  className={`h-full ${getStatusBg(telemetry.memory.status)} transition-all duration-500`}
-                  style={{ width: `${Math.min(100, telemetry.memory.percent)}%` }}
+                  className={`h-full ${getStatusBg(effectiveMemStatus)} transition-all duration-500`}
+                  style={{ width: `${Math.min(100, effectiveMemPercent)}%` }}
                 />
               </div>
             </div>
 
             {/* 2. CPU Load */}
-            <div className="flex items-center gap-2 bg-zinc-900/80 border border-zinc-850 px-2.5 py-1 rounded-lg">
-              <Cpu className="w-3.5 h-3.5 text-zinc-400" />
+            <div
+              className={`flex items-center gap-2 border px-2.5 py-1 rounded-lg transition-colors ${
+                isCpuWarning
+                  ? 'bg-rose-950/40 border-rose-500/60 text-rose-200'
+                  : 'bg-zinc-900/80 border-zinc-850'
+              }`}
+            >
+              {isCpuWarning ? (
+                <AlertTriangle className="w-3.5 h-3.5 text-rose-400 animate-pulse" aria-hidden="true" />
+              ) : (
+                <Cpu className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
+              )}
               <div className="flex items-center gap-1.5">
-                <span className="text-zinc-500 font-medium">CPU</span>
-                <span className={`font-semibold ${getStatusColor(telemetry.cpu.status)}`}>
-                  {telemetry.cpu.loadPercent}%
+                <span className={isCpuWarning ? 'text-rose-300 font-semibold' : 'text-zinc-500 font-medium'}>
+                  CPU
+                </span>
+                <span className={`font-semibold ${getStatusColor(effectiveCpuStatus)}`}>
+                  {effectiveCpuLoad}%
                 </span>
                 <span className="text-zinc-600">·</span>
                 <span className="text-zinc-400">{telemetry.cpu.fps} FPS</span>
@@ -386,15 +630,15 @@ export const SystemHealthMonitor: React.FC<{
               {/* Micro visual meter */}
               <div className="w-8 h-1 bg-zinc-800 rounded-full overflow-hidden hidden md:block">
                 <div 
-                  className={`h-full ${getStatusBg(telemetry.cpu.status)} transition-all duration-500`}
-                  style={{ width: `${Math.min(100, telemetry.cpu.loadPercent)}%` }}
+                  className={`h-full ${getStatusBg(effectiveCpuStatus)} transition-all duration-500`}
+                  style={{ width: `${Math.min(100, effectiveCpuLoad)}%` }}
                 />
               </div>
             </div>
 
             {/* 3. Network Latency */}
             <div className="flex items-center gap-2 bg-zinc-900/80 border border-zinc-850 px-2.5 py-1 rounded-lg">
-              <Wifi className="w-3.5 h-3.5 text-zinc-400" />
+              <Wifi className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
               <div className="flex items-center gap-1.5">
                 <span className="text-zinc-500 font-medium">RTT</span>
                 <span className={`font-semibold ${getStatusColor(telemetry.latency.status)}`}>
@@ -410,29 +654,46 @@ export const SystemHealthMonitor: React.FC<{
 
           {/* Right: Quick Actions & Expand Details */}
           <div className="flex items-center justify-end gap-1.5 shrink-0">
+            {hasHiddenWarning && (
+              <button
+                type="button"
+                onClick={() => setDismissedAlerts({ cpu: false, memory: false })}
+                className="flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/50 text-rose-300 transition-colors cursor-pointer text-[10px] font-semibold"
+                title="Show dismissed threshold warning banner"
+              >
+                <AlertTriangle className="w-3 h-3" aria-hidden="true" />
+                <span>{activeWarningCount} Alert{activeWarningCount > 1 ? 's' : ''}</span>
+              </button>
+            )}
+
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
                 pingServer();
               }}
               disabled={isRefreshing}
+              aria-label="Ping node and measure latency"
               className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-400 hover:text-emerald-300 transition-colors cursor-pointer"
               title="Ping node & measure latency"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} />
+              <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
             </button>
 
             <button
+              type="button"
               onClick={() => setIsExpanded(!isExpanded)}
+              aria-expanded={isExpanded}
+              aria-label={isExpanded ? 'Hide detailed system telemetry' : 'Expand detailed system telemetry'}
               className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer font-medium text-[11px]"
               title={isExpanded ? 'Collapse telemetry view' : 'Expand detailed system health metrics'}
             >
-              <Gauge className="w-3.5 h-3.5 text-emerald-400" />
+              <Gauge className={`w-3.5 h-3.5 ${hasAnyWarning ? 'text-rose-400' : 'text-emerald-400'}`} aria-hidden="true" />
               <span className="hidden sm:inline">{isExpanded ? 'Hide Details' : 'Telemetry'}</span>
               {isExpanded ? (
-                <ChevronDown className="w-3.5 h-3.5 text-zinc-500" />
+                <ChevronDown className="w-3.5 h-3.5 text-zinc-500" aria-hidden="true" />
               ) : (
-                <ChevronUp className="w-3.5 h-3.5 text-zinc-500" />
+                <ChevronUp className="w-3.5 h-3.5 text-zinc-500" aria-hidden="true" />
               )}
             </button>
           </div>
@@ -450,16 +711,32 @@ export const SystemHealthMonitor: React.FC<{
             className="mt-3 bg-zinc-950/95 border border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-[0_20px_50px_rgba(0,0,0,0.8)] backdrop-blur-xl"
           >
             {/* Header */}
-            <div className="flex items-center justify-between pb-3 mb-4 border-b border-zinc-850">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-4 border-b border-zinc-850">
               <div className="flex items-center gap-3">
-                <div className="p-2 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400">
-                  <Activity className="w-4 h-4 animate-pulse" />
+                <div
+                  className={`p-2 rounded-xl border ${
+                    hasAnyWarning
+                      ? 'bg-rose-500/15 border-rose-500/30 text-rose-400'
+                      : 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
+                  }`}
+                >
+                  {hasAnyWarning ? (
+                    <AlertTriangle className="w-4 h-4 animate-pulse" aria-hidden="true" />
+                  ) : (
+                    <Activity className="w-4 h-4 animate-pulse" aria-hidden="true" />
+                  )}
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-white tracking-tight flex items-center gap-2">
                     System Health & Diagnostics Inspector
-                    <span className="text-[10px] text-emerald-400 bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800/60 uppercase">
-                      Active Telemetry
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded border uppercase ${
+                        hasAnyWarning
+                          ? 'text-rose-300 bg-rose-950/80 border-rose-700/70'
+                          : 'text-emerald-400 bg-emerald-950/80 border-emerald-800/60'
+                      }`}
+                    >
+                      {hasAnyWarning ? 'Alert Active' : 'Active Telemetry'}
                     </span>
                   </h3>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
@@ -468,36 +745,40 @@ export const SystemHealthMonitor: React.FC<{
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex items-center justify-end gap-2">
                 {/* Refresh rate selection */}
                 <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 p-0.5 rounded-lg text-[10px]">
                   <button
+                    type="button"
                     onClick={() => setRefreshInterval(1000)}
-                    className={`px-2 py-1 rounded transition-colors ${
+                    className={`px-2 py-1 rounded transition-colors cursor-pointer ${
                       refreshInterval === 1000 ? 'bg-zinc-800 text-white font-bold' : 'text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
                     1s
                   </button>
                   <button
+                    type="button"
                     onClick={() => setRefreshInterval(2000)}
-                    className={`px-2 py-1 rounded transition-colors ${
+                    className={`px-2 py-1 rounded transition-colors cursor-pointer ${
                       refreshInterval === 2000 ? 'bg-zinc-800 text-white font-bold' : 'text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
                     2s
                   </button>
                   <button
+                    type="button"
                     onClick={() => setRefreshInterval(5000)}
-                    className={`px-2 py-1 rounded transition-colors ${
+                    className={`px-2 py-1 rounded transition-colors cursor-pointer ${
                       refreshInterval === 5000 ? 'bg-zinc-800 text-white font-bold' : 'text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
                     5s
                   </button>
                   <button
+                    type="button"
                     onClick={() => setRefreshInterval(0)}
-                    className={`px-2 py-1 rounded transition-colors ${
+                    className={`px-2 py-1 rounded transition-colors cursor-pointer ${
                       refreshInterval === 0 ? 'bg-amber-950 text-amber-300 font-bold border border-amber-800/40' : 'text-zinc-500 hover:text-zinc-300'
                     }`}
                   >
@@ -506,10 +787,12 @@ export const SystemHealthMonitor: React.FC<{
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => setIsExpanded(false)}
-                  className="p-1.5 rounded-lg hover:bg-zinc-900 text-zinc-500 hover:text-white transition-colors"
+                  aria-label="Close telemetry inspector"
+                  className="p-1.5 rounded-lg hover:bg-zinc-900 text-zinc-500 hover:text-white transition-colors cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-4 h-4" aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -517,35 +800,51 @@ export const SystemHealthMonitor: React.FC<{
             {/* Metric Deep-Dives Grid */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {/* Card 1: Memory (RAM) */}
-              <div className="bg-zinc-900/60 border border-zinc-850 rounded-xl p-4 flex flex-col justify-between">
+              <div
+                className={`rounded-xl p-4 flex flex-col justify-between border transition-colors ${
+                  isMemoryWarning
+                    ? 'bg-rose-950/20 border-rose-500/60'
+                    : 'bg-zinc-900/60 border-zinc-850'
+                }`}
+              >
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <HardDrive className="w-4 h-4 text-emerald-400" />
+                      <HardDrive
+                        className={`w-4 h-4 ${isMemoryWarning ? 'text-rose-400' : 'text-emerald-400'}`}
+                        aria-hidden="true"
+                      />
                       <span className="font-semibold text-zinc-200">Memory (RAM)</span>
                     </div>
-                    <span className={`text-[10px] font-bold uppercase ${getStatusColor(telemetry.memory.status)}`}>
-                      {telemetry.memory.status}
+                    <span className={`text-[10px] font-bold uppercase ${getStatusColor(effectiveMemStatus)}`}>
+                      {effectiveMemStatus}
                     </span>
                   </div>
 
                   <div className="flex items-baseline justify-between mb-2">
                     <div className="text-2xl font-bold text-white tracking-tight">
-                      {telemetry.memory.usedMB}{' '}
+                      {effectiveMemUsedMB}{' '}
                       <span className="text-xs font-normal text-zinc-500">MB Used</span>
                     </div>
-                    <div className="text-xs font-semibold text-emerald-400">
-                      {telemetry.memory.percent}% of limit
+                    <div className={`text-xs font-semibold ${getStatusColor(effectiveMemStatus)}`}>
+                      {effectiveMemPercent}% of limit
                     </div>
                   </div>
 
                   {/* Progress Bar */}
                   <div className="w-full h-2 bg-zinc-800/80 rounded-full overflow-hidden mb-3">
                     <div
-                      className={`h-full ${getStatusBg(telemetry.memory.status)} transition-all duration-500`}
-                      style={{ width: `${Math.min(100, telemetry.memory.percent)}%` }}
+                      className={`h-full ${getStatusBg(effectiveMemStatus)} transition-all duration-500`}
+                      style={{ width: `${Math.min(100, effectiveMemPercent)}%` }}
                     />
                   </div>
+
+                  {isMemoryWarning && (
+                    <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[10.5px] flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                      <span>Alert: Usage above {MEMORY_WARNING_THRESHOLD}% threshold</span>
+                    </div>
+                  )}
 
                   <div className="space-y-1.5 text-[11px] text-zinc-400 pt-1 border-t border-zinc-800/60">
                     <div className="flex justify-between">
@@ -558,7 +857,17 @@ export const SystemHealthMonitor: React.FC<{
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-500">GC Pressure:</span>
-                      <span className="text-emerald-400">Low / Stable</span>
+                      <span
+                        className={
+                          isMemoryWarning
+                            ? 'text-rose-400 font-semibold'
+                            : effectiveMemPercent > 70
+                            ? 'text-amber-400'
+                            : 'text-emerald-400'
+                        }
+                      >
+                        {isMemoryWarning ? 'Critical / High' : effectiveMemPercent > 70 ? 'Elevated' : 'Low / Stable'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -567,7 +876,7 @@ export const SystemHealthMonitor: React.FC<{
                   <span className="text-[10px] text-zinc-500 uppercase">Usage History</span>
                   <Sparkline 
                     data={telemetry.memory.history} 
-                    color="#10b981" 
+                    color={isMemoryWarning ? '#f43f5e' : '#10b981'} 
                     height={22} 
                     width={90} 
                     maxVal={100}
@@ -576,21 +885,30 @@ export const SystemHealthMonitor: React.FC<{
               </div>
 
               {/* Card 2: CPU Load Approximation */}
-              <div className="bg-zinc-900/60 border border-zinc-850 rounded-xl p-4 flex flex-col justify-between">
+              <div
+                className={`rounded-xl p-4 flex flex-col justify-between border transition-colors ${
+                  isCpuWarning
+                    ? 'bg-rose-950/20 border-rose-500/60'
+                    : 'bg-zinc-900/60 border-zinc-850'
+                }`}
+              >
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <Cpu className="w-4 h-4 text-cyan-400" />
+                      <Cpu
+                        className={`w-4 h-4 ${isCpuWarning ? 'text-rose-400' : 'text-cyan-400'}`}
+                        aria-hidden="true"
+                      />
                       <span className="font-semibold text-zinc-200">CPU Load (Approx)</span>
                     </div>
-                    <span className={`text-[10px] font-bold uppercase ${getStatusColor(telemetry.cpu.status)}`}>
-                      {telemetry.cpu.status}
+                    <span className={`text-[10px] font-bold uppercase ${getStatusColor(effectiveCpuStatus)}`}>
+                      {effectiveCpuStatus}
                     </span>
                   </div>
 
                   <div className="flex items-baseline justify-between mb-2">
                     <div className="text-2xl font-bold text-white tracking-tight">
-                      {telemetry.cpu.loadPercent}%{' '}
+                      {effectiveCpuLoad}%{' '}
                       <span className="text-xs font-normal text-zinc-500">Thread Load</span>
                     </div>
                     <div className="text-xs font-semibold text-cyan-400">
@@ -601,15 +919,22 @@ export const SystemHealthMonitor: React.FC<{
                   {/* Progress Bar */}
                   <div className="w-full h-2 bg-zinc-800/80 rounded-full overflow-hidden mb-3">
                     <div
-                      className={`h-full ${getStatusBg(telemetry.cpu.status)} transition-all duration-500`}
-                      style={{ width: `${Math.min(100, telemetry.cpu.loadPercent)}%` }}
+                      className={`h-full ${getStatusBg(effectiveCpuStatus)} transition-all duration-500`}
+                      style={{ width: `${Math.min(100, effectiveCpuLoad)}%` }}
                     />
                   </div>
 
+                  {isCpuWarning && (
+                    <div className="mb-3 px-2.5 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/40 text-rose-200 text-[10.5px] flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                      <span>Alert: Load exceeds {CPU_WARNING_THRESHOLD}% threshold</span>
+                    </div>
+                  )}
+
                   <div className="space-y-1.5 text-[11px] text-zinc-400 pt-1 border-t border-zinc-800/60">
                     <div className="flex justify-between">
-                      <span className="text-zinc-500">Main Thread Jitter:</span>
-                      <span className="text-zinc-300">~1.2 ms</span>
+                      <span className="text-zinc-500">Alert Threshold:</span>
+                      <span className="text-zinc-300">&gt; {CPU_WARNING_THRESHOLD}%</span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-500">Target Refresh:</span>
@@ -617,7 +942,17 @@ export const SystemHealthMonitor: React.FC<{
                     </div>
                     <div className="flex justify-between">
                       <span className="text-zinc-500">Compute State:</span>
-                      <span className="text-cyan-400">Optimal Concurrency</span>
+                      <span
+                        className={
+                          isCpuWarning
+                            ? 'text-rose-400 font-semibold'
+                            : effectiveCpuLoad > 50
+                            ? 'text-amber-400'
+                            : 'text-cyan-400'
+                        }
+                      >
+                        {isCpuWarning ? 'Saturated / Contention' : effectiveCpuLoad > 50 ? 'Elevated Load' : 'Optimal Concurrency'}
+                      </span>
                     </div>
                   </div>
                 </div>
@@ -626,7 +961,7 @@ export const SystemHealthMonitor: React.FC<{
                   <span className="text-[10px] text-zinc-500 uppercase">Load History</span>
                   <Sparkline 
                     data={telemetry.cpu.history} 
-                    color="#06b6d4" 
+                    color={isCpuWarning ? '#f43f5e' : '#06b6d4'} 
                     height={22} 
                     width={90} 
                     maxVal={100}
@@ -639,7 +974,7 @@ export const SystemHealthMonitor: React.FC<{
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <div className="flex items-center gap-2">
-                      <Wifi className="w-4 h-4 text-emerald-400" />
+                      <Wifi className="w-4 h-4 text-emerald-400" aria-hidden="true" />
                       <span className="font-semibold text-zinc-200">Network Latency</span>
                     </div>
                     <span className={`text-[10px] font-bold uppercase ${getStatusColor(telemetry.latency.status)}`}>
@@ -697,23 +1032,56 @@ export const SystemHealthMonitor: React.FC<{
             {/* Bottom Status Row */}
             <div className="mt-4 pt-3 border-t border-zinc-850 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-zinc-500">
               <div className="flex items-center gap-2">
-                <Server className="w-3.5 h-3.5 text-zinc-400" />
+                <Server className="w-3.5 h-3.5 text-zinc-400" aria-hidden="true" />
                 <span>Node: <strong className="text-zinc-300">{telemetry.server.nodeName}</strong></span>
                 <span>·</span>
                 <span>Last Updated: <span className="text-zinc-300">{telemetry.latency.lastPingTime}</span></span>
               </div>
 
-              <div className="flex items-center gap-3">
-                <span className="flex items-center gap-1.5 text-emerald-400">
-                  <CheckCircle2 className="w-3.5 h-3.5" /> All System Invariants nominal
-                </span>
+              <div className="flex items-center gap-2 sm:gap-3 flex-wrap justify-end">
+                {hasAnyWarning ? (
+                  <span className="flex items-center gap-1.5 text-rose-400 font-semibold">
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
+                    Threshold Alert Active ({[isCpuWarning && 'CPU >85%', isMemoryWarning && 'RAM >90%'].filter(Boolean).join(', ')})
+                  </span>
+                ) : (
+                  <span className="flex items-center gap-1.5 text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" /> All System Invariants nominal
+                  </span>
+                )}
                 <button
+                  type="button"
+                  onClick={cycleDiagnosticTest}
+                  className={`px-2.5 py-1 rounded-md border transition-colors cursor-pointer text-[10px] ${
+                    diagnosticAlertOverride !== 'none'
+                      ? 'bg-amber-500/20 border-amber-500/50 text-amber-200 hover:bg-amber-500/30 font-semibold'
+                      : 'bg-zinc-900 hover:bg-zinc-850 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                  }`}
+                  title="Cycle threshold alert simulation (CPU >85%, RAM >90%, Both, or Off)"
+                >
+                  {diagnosticAlertOverride === 'none'
+                    ? 'Test Alerts'
+                    : `Test: ${diagnosticAlertOverride.toUpperCase()} (Cycle)`}
+                </button>
+                <button
+                  type="button"
                   onClick={pingServer}
                   disabled={isRefreshing}
                   className="px-2.5 py-1 rounded-md bg-zinc-900 hover:bg-zinc-850 border border-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer text-[10px]"
                 >
                   {isRefreshing ? 'Testing...' : 'Run Test Ping'}
                 </button>
+                {onExportCsv && (
+                  <button
+                    type="button"
+                    onClick={onExportCsv}
+                    aria-label="Export telemetry and event logs as CSV"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-emerald-500/12 hover:bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 hover:text-emerald-200 transition-colors cursor-pointer text-[10px] font-semibold"
+                  >
+                    <FileSpreadsheet className="w-3 h-3" aria-hidden="true" />
+                    <span>Export CSV</span>
+                  </button>
+                )}
               </div>
             </div>
           </motion.div>

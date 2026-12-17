@@ -12,7 +12,8 @@ import {
   Cpu,
   ChevronRight,
   Terminal as TerminalIcon,
-  CornerDownLeft
+  CornerDownLeft,
+  FileSpreadsheet
 } from 'lucide-react';
 import { CANON_DATA } from '../constants';
 import { LogEvent } from './SystemEventLog';
@@ -33,6 +34,7 @@ interface CyberneticOperationsConsoleProps {
   onDispatchDirective: (directive: any) => void;
   onAddLog?: (type: LogEvent['type'], message: string, code?: string) => void;
   onClearLogs?: () => void;
+  onExportCsv?: () => void;
   onOpenSearch?: () => void;
   timeLeft: { d: number; h: number; m: number; s: number } | null;
 }
@@ -60,6 +62,7 @@ export const CyberneticOperationsConsole: React.FC<CyberneticOperationsConsolePr
   onDispatchDirective,
   onAddLog,
   onClearLogs,
+  onExportCsv,
   onOpenSearch,
   timeLeft
 }) => {
@@ -137,9 +140,15 @@ export const CyberneticOperationsConsole: React.FC<CyberneticOperationsConsolePr
 
     if (cmd === 'help' || cmd === '?') {
       appendConsoleLine(
-        'HUD_CMD // help | aco | next | view <nexus|trajectory|repo|progress|drive|core> | dispatch <1-4> | search | clear | exit',
+        'HUD_CMD // help | aco | next | csv | view <nexus|trajectory|repo|progress|drive|core> | dispatch <1-4> | search | clear | exit',
         'gold'
       );
+      return;
+    }
+
+    if (cmd === 'csv' || cmd === 'export') {
+      onExportCsv?.();
+      appendConsoleLine('EXPORT::CSV -> Downloaded SystemEventLog & Telemetry CSV', 'emerald');
       return;
     }
 
@@ -319,14 +328,27 @@ export const CyberneticOperationsConsole: React.FC<CyberneticOperationsConsolePr
             <div className="flex-1 overflow-y-auto custom-scrollbar p-4 sm:p-5 space-y-5">
               {/* Live Telemetry Stream & Interactive Command Input (Style Reference Core) */}
               <section className="space-y-3">
-                <div className="flex items-center justify-between text-[10px] uppercase tracking-widest text-slate-400">
+                <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-widest text-slate-400">
                   <span className="flex items-center gap-2 text-[#34d399] font-semibold">
-                    <TerminalIcon className="w-3.5 h-3.5" />
+                    <TerminalIcon className="w-3.5 h-3.5" aria-hidden="true" />
                     LIVE TELEMETRY STREAM
                   </span>
-                  <span className="tabular-nums text-slate-500">
-                    {mergedLogs.length} EVENTS · CYCLE #{String(cycleCount).padStart(3, '0')}
-                  </span>
+                  <div className="flex items-center gap-3">
+                    <span className="tabular-nums text-slate-500">
+                      {mergedLogs.length} EVENTS · CYCLE #{String(cycleCount).padStart(3, '0')}
+                    </span>
+                    {onExportCsv && (
+                      <button
+                        type="button"
+                        onClick={onExportCsv}
+                        aria-label="Export event logs and telemetry data as CSV"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#10b981]/12 hover:bg-[#10b981]/22 border border-[#10b981]/40 text-[#34d399] text-[10px] font-bold tracking-wider transition-colors cursor-pointer"
+                      >
+                        <FileSpreadsheet className="w-3 h-3" aria-hidden="true" />
+                        <span>EXPORT CSV</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 <div

@@ -227,8 +227,8 @@ const FeedbackTestingMechanics: React.FC = () => {
 
       if (user && user.emailVerified) {
         const completedTaskIds = Object.entries(updated)
-          .filter(([, isDone]) => Boolean(isDone))
-          .map(([id]) => id.slice(0, BLUEPRINT_LIMITS.TASK_ID_MAX_LENGTH))
+          .filter(([id, isDone]) => Boolean(isDone) && id.trim().length > 0)
+          .map(([id]) => id.trim().slice(0, BLUEPRINT_LIMITS.TASK_ID_MAX_LENGTH))
           .slice(0, BLUEPRINT_LIMITS.COMPLETED_TASKS_MAX_ITEMS);
 
         const docPath = `users/${user.uid}/progress/observx`;

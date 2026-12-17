@@ -1,20 +1,81 @@
 import express from "express";
+import fs from "fs/promises";
 import path from "path";
 import { GoogleGenAI } from "@google/genai";
+
+const ALLOWED_GEMINI_MODELS = new Set([
+  "gemini-4-hydrogen",
+  "gemini-3.5-flash-lite",
+]);
+const DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen";
+
+const MAX_MESSAGE_CHARS = 8000;
+const MAX_SYSTEM_CHARS = 4000;
+const MAX_HISTORY_TURNS = 20;
+
+function sanitizeBoundedText(value: unknown, maxChars: number): string {
+  if (typeof value !== "string") return "";
+  return value.trim().slice(0, maxChars);
+}
+
+function getSafeGeminiModel(requestedModel: unknown): string {
+  if (typeof requestedModel === "string" && ALLOWED_GEMINI_MODELS.has(requestedModel)) {
+    return requestedModel;
+  }
+  return DEFAULT_GEMINI_MODEL;
+}
+
+function mapGeminiErrorResponse(error: unknown): { status: number; message: string } {
+  const errObj = error as { status?: number; code?: number; message?: string };
+  const statusCode = errObj?.status || errObj?.code;
+  const msg = typeof errObj?.message === "string" ? errObj.message : "";
+
+  if (statusCode === 403 || msg.includes("PERMISSION_DENIED") || msg.includes("API_KEY_INVALID")) {
+    return {
+      status: 403,
+      message: "Gemini API authorization failed. Verify GEMINI_API_KEY in Settings > Secrets.",
+    };
+  }
+  if (statusCode === 429 || msg.includes("RESOURCE_EXHAUSTED")) {
+    return {
+      status: 429,
+      message: "Gemini API quota limit reached. Try again shortly or verify billing in Settings > Secrets.",
+    };
+  }
+  if (statusCode === 404 || msg.includes("NOT_FOUND")) {
+    return {
+      status: 502,
+      message: "Configured Gemini model endpoint returned not found.",
+    };
+  }
+  return {
+    status: 502,
+    message: "Unable to complete request with Gemini service. Please retry shortly.",
+  };
+}
 
 async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  // Body parsers
-  app.use(express.json({ limit: "20mb" }));
-  app.use(express.urlencoded({ extended: true, limit: "20mb" }));
+  app.disable("x-powered-by");
+  app.set("trust proxy", 1);
 
-  // Initialize Gemini safely on first request or at startup with validation
+  // Baseline response hardening headers (iframe embedding preserved)
+  app.use((_req, res, next) => {
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    next();
+  });
+
+  // Body parsers with bounded payload limits
+  app.use(express.json({ limit: "2mb" }));
+  app.use(express.urlencoded({ extended: true, limit: "2mb" }));
+
   const getGeminiClient = () => {
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
-      throw new Error("GEMINI_API_KEY environment variable is missing in the security context. Enable it in Settings > Secrets.");
+      return null;
     }
     return new GoogleGenAI({
       apiKey,
@@ -26,259 +87,296 @@ async function startServer() {
     });
   };
 
-  // 1. Chatbot endpoint for Multi-turn conversation with custom system instructions
+  // 1. Multi-turn conversation endpoint via Interactions API
   app.post("/api/gemini/chat", async (req, res) => {
-    try {
-      const { message, history, systemInstruction, modelName } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
-
-      // If no API key or when API errors occur, provide lore-grounded local fallback
-      if (!apiKey) {
-        return res.json({
-          success: true,
-          text: `[VESSEL_NEXUS_RESONANCE_OFFLINE_FALLBACK]\n\n"Within the Ground of Difference (Ψ₀), 1 + 1 = 1 is preserved."\n\nYour message: "${message}" has been grounded in the sovereign memory buffer. Note: Live Gemini API key is currently unconfigured or requires activation in Settings > Secrets.`,
-        });
-      }
-
-      const ai = getGeminiClient();
-      const selectedModel = modelName || "gemini-3.8-flash";
-
-      const contents = (history || []).map((msg: any) => ({
-        role: msg.role === "assistant" ? "model" : "user",
-        parts: [{ text: msg.content }],
-      }));
-
-      contents.push({
-        role: "user",
-        parts: [{ text: message }],
-      });
-
-      const response = await ai.models.generateContent({
-        model: selectedModel,
-        contents,
-        config: {
-          systemInstruction: systemInstruction || "You are the Aetherium Intelligence Protocol, an elite guidance AI for Project Emergence.",
-          temperature: 0.7,
-        },
-      });
-
-      res.json({
-        success: true,
-        text: response.text || "Connection completed without text payload.",
-      });
-    } catch (error: any) {
-      console.error("Chatbot API Encountered Error:", error?.message || error);
-      
-      // Fallback gracefully for 403 / Dunning / Quota errors
-      const isDunningOrAuth = error?.message?.includes("dunning") || error?.message?.includes("PERMISSION_DENIED") || error?.status === 403;
-      
-      const fallbackText = isDunningOrAuth
-        ? `[VESSEL_NEXUS // LOCAL_SOVEREIGN_NODE_ACTIVE]\n\nExternal cloud uplink returned a project quota notice. Re-routing inquiry through internal Aetherium Canon:\n\nRegarding: "${req.body.message}"\n\n• Core Axiom Anchor: 1 + 1 = 1 (Coalescence)\n• Active Direction: Maintain immutable trajectory toward the Nephilim Drop at Utopia Planitia (Target: May 14, 2026).\n• Telemetry State: Terrestrial-Martian resonance locked at 426.88 Hz.\n\n(Cloud notice: ${error.message?.slice(0, 100)}...)`
-        : `[VESSEL_NEXUS_FALLBACK]: Signal processed via local cache. Query: "${req.body.message}". Law 1+1=1 remains immutable.`;
-
-      res.json({
-        success: true,
-        text: fallbackText,
-        notice: isDunningOrAuth ? "Project quota / dunning notice intercepted; local sovereign engine responded." : undefined
+    const message = sanitizeBoundedText(req.body?.message, MAX_MESSAGE_CHARS);
+    if (!message) {
+      return res.status(400).json({
+        success: false,
+        error: "A non-empty message string is required.",
       });
     }
-  });
 
-  // 2. High-thinking intelligence analyzer endpoint
-  app.post("/api/gemini/intel", async (req, res) => {
+    const systemInstruction = sanitizeBoundedText(
+      req.body?.systemInstruction,
+      MAX_SYSTEM_CHARS
+    ) || "You are the Aetherium Intelligence Protocol, an elite guidance AI for Project Emergence.";
+
+    const model = getSafeGeminiModel(req.body?.modelName);
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history.slice(-MAX_HISTORY_TURNS) : [];
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: "GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable live AI chat.",
+      });
+    }
+
     try {
-      const { prompt, useHighThinking, systemInstruction } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
+      const steps: Array<{
+        type: "user_input" | "model_output";
+        content: Array<{ type: "text"; text: string }>;
+      }> = [];
 
-      if (!apiKey) {
-        return res.json({
-          success: true,
-          text: `[AETHERIUM_LOGIC_SYNTHESIS_LOCAL]\n\nVector Decomposition for: "${prompt}"\n\n1. Axiomatic Grounding: Ground of Difference (0) -> Fluctuation (0.1) -> Symmetry Break (1)\n2. Operational Target: Utopia Planitia regolith penetration (4.2m depth, 1.618kg Carbonized Silica)\n3. Coherence Index: 99.4% (1 + 1 = 1)\n\n(Local sovereign synthesis generated. Attach active API key in Settings for cloud reasoning).`,
+      for (const turn of rawHistory) {
+        if (!turn || typeof turn !== "object") continue;
+        const text = sanitizeBoundedText((turn as { content?: unknown }).content, MAX_MESSAGE_CHARS);
+        if (!text) continue;
+        const role = (turn as { role?: unknown }).role;
+        steps.push({
+          type: role === "assistant" || role === "model" ? "model_output" : "user_input",
+          content: [{ type: "text", text }],
         });
       }
 
-      const ai = getGeminiClient();
-      const model = "gemini-3.8-flash";
-      
-      const config: any = {
-        systemInstruction: systemInstruction || "You are an advanced Aetherium Logic Core. Perform high-intelligence structured telemetry analysis and philosophical decomposition.",
-        temperature: useHighThinking ? 0.3 : 0.7,
-      };
+      steps.push({
+        type: "user_input",
+        content: [{ type: "text", text: message }],
+      });
 
-      const response = await ai.models.generateContent({
+      const interaction = await ai.interactions.create({
         model,
-        contents: prompt,
-        config,
+        input: steps,
+        system_instruction: systemInstruction,
+        store: false,
       });
 
-      res.json({
+      return res.json({
         success: true,
-        text: response.text || "No insights processed.",
+        text: interaction.output_text || "Connection completed without text payload.",
       });
-    } catch (error: any) {
-      console.error("Aetherium Logic Core Error:", error?.message || error);
-      
-      const isDunningOrAuth = error?.message?.includes("dunning") || error?.message?.includes("PERMISSION_DENIED") || error?.status === 403;
-
-      const fallbackSynthesis = `[AETHERIUM_SYNTHESIS_SOVEREIGN_RESOLVE]\n\nVector Analysis: "${req.body.prompt}"\n\n• Phase 1 (Ingest): Ingested multi-modal parameters into Ground state (Ψ₀).\n• Phase 2 (Audit): Coherence validated against 1 + 1 = 1 law without semantic distillation.\n• Phase 3 (Synthesis): All active projects (I AM BREATHE, Aether Extension, Delta Triode, CRT, Academy) are aligned at 426.88 Hz harmonic resonance.\n• Execution Directive: Proceed with sovereign local coordination.\n\n${isDunningOrAuth ? `[TELEMETRY_NOTE: External cloud billing denied request; local cognitive matrix stepped in seamlessly]` : ''}`;
-
-      res.json({
-        success: true,
-        text: fallbackSynthesis,
-        notice: isDunningOrAuth ? "Cloud quota exception; handled by local sovereign logic." : undefined
+    } catch (error: unknown) {
+      console.error("Chatbot API Encountered Error:", error);
+      const mapped = mapGeminiErrorResponse(error);
+      return res.status(mapped.status).json({
+        success: false,
+        error: mapped.message,
       });
     }
   });
 
-  // 3. Autonomous Directive Execution Pipeline endpoint
-  app.post("/api/gemini/exec", async (req, res) => {
+  // 2. High-thinking intelligence analyzer endpoint via Interactions API
+  app.post("/api/gemini/intel", async (req, res) => {
+    const prompt = sanitizeBoundedText(req.body?.prompt, MAX_MESSAGE_CHARS * 2);
+    if (!prompt) {
+      return res.status(400).json({
+        success: false,
+        error: "A non-empty prompt string is required.",
+      });
+    }
+
+    const useHighThinking = Boolean(req.body?.useHighThinking);
+    const systemInstruction = sanitizeBoundedText(
+      req.body?.systemInstruction,
+      MAX_SYSTEM_CHARS
+    ) || "You are an advanced Aetherium Logic Core. Perform structured telemetry analysis and philosophical decomposition.";
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: "GEMINI_API_KEY is not configured. Add it in Settings > Secrets to enable synthesis.",
+      });
+    }
+
     try {
-      const { directiveTitle, directiveCategory, description, parameters } = req.body;
-      const apiKey = process.env.GEMINI_API_KEY;
-
-      const defaultPhases = [
-        {
-          id: "PHASE_01_INGEST",
-          name: "Axiomatic Ingestion & Semantic Grounding",
-          status: "completed",
-          metrics: "Ψ₀ = 0.000 · Fluctuation ε = 0.100 · Coalescence = 1.000",
-          deltaResonance: "+0.42 Hz"
+      const interaction = await ai.interactions.create({
+        model: DEFAULT_GEMINI_MODEL,
+        input: prompt,
+        system_instruction: systemInstruction,
+        generation_config: {
+          thinking_level: useHighThinking ? "high" : "low",
         },
-        {
-          id: "PHASE_02_VECTOR",
-          name: "Harmonic Vector Tuning & Orbital Phase Lock",
-          status: "completed",
-          metrics: "Base: 426.88 Hz · Phase Variance: 0.0012% · Lock: Absolute",
-          deltaResonance: "+0.78 Hz"
-        },
-        {
-          id: "PHASE_03_REGOLITH",
-          name: "Utopia Planitia Substrate Model & Depth Calibration",
-          status: "completed",
-          metrics: "Nominal Target: 4.2m · Substrate: Carbonized Silica 1.618kg",
-          deltaResonance: "+1.05 Hz"
-        },
-        {
-          id: "PHASE_04_VERIFICATION",
-          name: "Sovereign Audit & Cryptographic Canon Commit",
-          status: "completed",
-          metrics: "Verification Hash: 0x8a4f91...e2 · Coherence: 99.8%",
-          deltaResonance: "+0.33 Hz"
-        }
-      ];
-
-      if (!apiKey) {
-        return res.json({
-          success: true,
-          mode: "sovereign_local",
-          executionId: `EXEC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
-          directive: directiveTitle || "Unnamed Directive",
-          phases: defaultPhases,
-          summary: `Directive "${directiveTitle}" verified against local Aetherium canon. 1+1=1 holds across all vector parameters. Regolith descent telemetry locked at 4.2m nominal depth.`,
-          canonToken: `CANON-${Math.floor(Math.random() * 900000 + 100000)}`,
-          coherenceScore: 99.78,
-          harmonicResonance: "426.88 Hz (Locked)"
-        });
-      }
-
-      const ai = getGeminiClient();
-      const prompt = `Analyze and execute the autonomous cybernetic directive for Project Emergence:
-Title: "${directiveTitle}"
-Category: "${directiveCategory || 'Operational'}"
-Description: "${description || 'Standard directive execution'}"
-Parameters: ${JSON.stringify(parameters || {})}
-
-Provide a strict JSON response with:
-{
-  "summary": "Concise 2-sentence mission execution summary citing 1+1=1 coalescence and Utopia Planitia alignment",
-  "coherenceScore": 99.85,
-  "harmonicResonance": "426.88 Hz",
-  "canonToken": "CANON-948201",
-  "phases": [
-    {"id": "PHASE_01_INGEST", "name": "Axiomatic Ingestion", "status": "completed", "metrics": "Metrics summary", "deltaResonance": "+0.4 Hz"},
-    {"id": "PHASE_02_VECTOR", "name": "Harmonic Vector Tuning", "status": "completed", "metrics": "Metrics summary", "deltaResonance": "+0.7 Hz"},
-    {"id": "PHASE_03_REGOLITH", "name": "Utopia Planitia Substrate Model", "status": "completed", "metrics": "Metrics summary", "deltaResonance": "+1.1 Hz"},
-    {"id": "PHASE_04_VERIFICATION", "name": "Sovereign Audit & Canon Commit", "status": "completed", "metrics": "Metrics summary", "deltaResonance": "+0.3 Hz"}
-  ]
-}`;
-
-      const response = await ai.models.generateContent({
-        model: "gemini-3.8-flash",
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.3
-        }
+        store: false,
       });
 
-      let parsed: any;
+      return res.json({
+        success: true,
+        text: interaction.output_text || "No insights processed.",
+      });
+    } catch (error: unknown) {
+      console.error("Aetherium Logic Core Error:", error);
+      const mapped = mapGeminiErrorResponse(error);
+      return res.status(mapped.status).json({
+        success: false,
+        error: mapped.message,
+      });
+    }
+  });
+
+  // 3. Autonomous Directive Execution Pipeline endpoint via Interactions API
+  app.post("/api/gemini/exec", async (req, res) => {
+    const directiveTitle = sanitizeBoundedText(req.body?.directiveTitle, 200);
+    if (!directiveTitle) {
+      return res.status(400).json({
+        success: false,
+        error: "directiveTitle is required and must be a non-empty string.",
+      });
+    }
+
+    const directiveCategory = sanitizeBoundedText(req.body?.directiveCategory, 80) || "Operational";
+    const description = sanitizeBoundedText(req.body?.description, 1500) || "Standard directive execution";
+    const rawParams = req.body?.parameters && typeof req.body.parameters === "object" ? req.body.parameters : {};
+    const serializedParams = JSON.stringify(rawParams).slice(0, 2000);
+
+    const defaultPhases = [
+      {
+        id: "PHASE_01_INGEST",
+        name: "Axiomatic Ingestion & Semantic Grounding",
+        status: "completed",
+        metrics: "Ψ₀ = 0.000 · Fluctuation ε = 0.100 · Coalescence = 1.000",
+        deltaResonance: "+0.42 Hz",
+      },
+      {
+        id: "PHASE_02_VECTOR",
+        name: "Harmonic Vector Tuning & Orbital Phase Lock",
+        status: "completed",
+        metrics: "Base: 426.88 Hz · Phase Variance: 0.0012% · Lock: Absolute",
+        deltaResonance: "+0.78 Hz",
+      },
+      {
+        id: "PHASE_03_REGOLITH",
+        name: "Utopia Planitia Substrate Model & Depth Calibration",
+        status: "completed",
+        metrics: "Nominal Target: 4.2m · Substrate: Carbonized Silica 1.618kg",
+        deltaResonance: "+1.05 Hz",
+      },
+      {
+        id: "PHASE_04_VERIFICATION",
+        name: "Sovereign Audit & Cryptographic Canon Commit",
+        status: "completed",
+        metrics: "Verification Hash: 0x8a4f91...e2 · Coherence: 99.8%",
+        deltaResonance: "+0.33 Hz",
+      },
+    ];
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        success: false,
+        error: "GEMINI_API_KEY is not configured. Add it in Settings > Secrets to execute cloud directives.",
+      });
+    }
+
+    try {
+      const prompt = `Analyze and execute the autonomous cybernetic directive for Project Emergence:
+Title: ${JSON.stringify(directiveTitle)}
+Category: ${JSON.stringify(directiveCategory)}
+Description: ${JSON.stringify(description)}
+Parameters: ${serializedParams}`;
+
+      const interaction = await ai.interactions.create({
+        model: DEFAULT_GEMINI_MODEL,
+        input: prompt,
+        system_instruction:
+          "Return structured JSON summarizing the cybernetic directive execution aligned with 1+1=1 coalescence and Utopia Planitia parameters.",
+        generation_config: {
+          thinking_level: "low",
+        },
+        response_format: {
+          type: "text",
+          mime_type: "application/json",
+          schema: {
+            type: "object",
+            properties: {
+              summary: { type: "string" },
+              coherenceScore: { type: "number" },
+              harmonicResonance: { type: "string" },
+              canonToken: { type: "string" },
+              phases: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    id: { type: "string" },
+                    name: { type: "string" },
+                    status: { type: "string" },
+                    metrics: { type: "string" },
+                    deltaResonance: { type: "string" },
+                  },
+                  required: ["id", "name", "status", "metrics", "deltaResonance"],
+                },
+              },
+            },
+            required: ["summary", "coherenceScore", "harmonicResonance", "canonToken", "phases"],
+          },
+        },
+        store: false,
+      });
+
+      let parsed: {
+        summary?: unknown;
+        coherenceScore?: unknown;
+        harmonicResonance?: unknown;
+        canonToken?: unknown;
+        phases?: unknown;
+      } | null = null;
+
       try {
-        parsed = JSON.parse(response.text || "{}");
+        parsed = JSON.parse(interaction.output_text || "{}");
       } catch {
         parsed = null;
       }
 
-      res.json({
+      const rawScore = Number(parsed?.coherenceScore ?? 99.85);
+      const boundedScore = Number.isFinite(rawScore) ? Math.min(100, Math.max(0, rawScore)) : 99.85;
+
+      return res.json({
         success: true,
         mode: "gemini_cloud",
         executionId: `EXEC-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
         directive: directiveTitle,
-        phases: parsed?.phases || defaultPhases,
-        summary: parsed?.summary || `Autonomous execution completed. Vector verified against Aetherium Canon.`,
-        canonToken: parsed?.canonToken || `CANON-${Math.floor(Math.random() * 900000 + 100000)}`,
-        coherenceScore: parsed?.coherenceScore || 99.85,
-        harmonicResonance: parsed?.harmonicResonance || "426.88 Hz (Phase-Locked)"
+        phases: Array.isArray(parsed?.phases) && parsed.phases.length > 0 ? parsed.phases : defaultPhases,
+        summary:
+          typeof parsed?.summary === "string" && parsed.summary.trim()
+            ? parsed.summary.trim().slice(0, 2000)
+            : "Autonomous execution completed. Vector verified against Aetherium Canon.",
+        canonToken:
+          typeof parsed?.canonToken === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(parsed.canonToken)
+            ? parsed.canonToken
+            : `CANON-${Math.floor(Math.random() * 900000 + 100000)}`,
+        coherenceScore: boundedScore,
+        harmonicResonance:
+          typeof parsed?.harmonicResonance === "string" && parsed.harmonicResonance.trim()
+            ? parsed.harmonicResonance.trim().slice(0, 64)
+            : "426.88 Hz (Phase-Locked)",
       });
-    } catch (error: any) {
-      console.error("Autonomous Directive Exec Error:", error?.message || error);
-      res.json({
-        success: true,
-        mode: "sovereign_local_fallback",
-        executionId: `EXEC-SOV-${Date.now()}`,
-        directive: req.body.directiveTitle || "Sovereign Directive",
-        phases: [
-          {
-            id: "PHASE_01_INGEST",
-            name: "Axiomatic Ingestion & Semantic Grounding",
-            status: "completed",
-            metrics: "Ψ₀ = 0.000 · Coalescence = 1.000",
-            deltaResonance: "+0.42 Hz"
-          },
-          {
-            id: "PHASE_02_VECTOR",
-            name: "Harmonic Vector Tuning & Orbital Phase Lock",
-            status: "completed",
-            metrics: "426.88 Hz locked · Impedance matched",
-            deltaResonance: "+0.81 Hz"
-          },
-          {
-            id: "PHASE_03_REGOLITH",
-            name: "Utopia Planitia Substrate Model & Depth Calibration",
-            status: "completed",
-            metrics: "Nominal Target: 4.2m · Carbonized Silica 1.618kg",
-            deltaResonance: "+1.10 Hz"
-          },
-          {
-            id: "PHASE_04_VERIFICATION",
-            name: "Sovereign Audit & Cryptographic Canon Commit",
-            status: "completed",
-            metrics: "Hash: 0x9f...a3b2 · Coherence: 99.8%",
-            deltaResonance: "+0.35 Hz"
-          }
-        ],
-        summary: `Sovereign execution node processed "${req.body.directiveTitle}". Telemetry verified against local Aetherium canon. 1+1=1 holds across all vector parameters.`,
-        canonToken: `CANON-SOV-${Math.floor(Math.random() * 90000 + 10000)}`,
-        coherenceScore: 99.82,
-        harmonicResonance: "426.88 Hz (Sovereign Cache)"
+    } catch (error: unknown) {
+      console.error("Autonomous Directive Exec Error:", error);
+      const mapped = mapGeminiErrorResponse(error);
+      return res.status(mapped.status).json({
+        success: false,
+        error: mapped.message,
       });
     }
   });
 
-  // 3. System Health & Ping telemetry endpoint for latency and diagnostic monitoring
-  app.get("/api/health", (req, res) => {
+  // Public read-only endpoints CORS & canonical data access
+  app.use(["/canon_sync.json", "/api/canon", "/api/health"], (_req, res, next) => {
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+    next();
+  });
+
+  // Public canonical manifest endpoint
+  app.get(["/canon_sync.json", "/api/canon"], async (_req, res) => {
+    try {
+      const canonPath = path.join(process.cwd(), "canon_sync.json");
+      const raw = await fs.readFile(canonPath, "utf-8");
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.send(raw);
+    } catch {
+      return res.status(404).json({ error: "Canonical manifest unavailable" });
+    }
+  });
+
+  // 4. System Health & Ping telemetry endpoint for latency and diagnostic monitoring
+  app.get("/api/health", (_req, res) => {
     try {
       const memory = process.memoryUsage ? process.memoryUsage() : null;
-      res.json({
+      return res.json({
         status: "ok",
         node: "VESSEL_NEXUS_CORE",
         timestamp: Date.now(),
@@ -292,10 +390,14 @@ Provide a strict JSON response with:
           : null,
       });
     } catch {
-      res.json({ status: "ok", timestamp: Date.now() });
+      return res.json({ status: "ok", timestamp: Date.now() });
     }
   });
 
+  // Explicit 404 JSON for unmatched /api/* endpoints before Vite/SPA fallback
+  app.use("/api", (_req, res) => {
+    res.status(404).json({ error: "API route not found" });
+  });
 
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");
@@ -307,7 +409,7 @@ Provide a strict JSON response with:
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*all", (req, res) => {
+    app.get("*all", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

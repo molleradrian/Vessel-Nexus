@@ -342,12 +342,12 @@ export const AetheriumCoreAI: React.FC<AetheriumCoreAIProps> = ({
         );
       }
     } catch (err: any) {
-      clearTimeout(stepTimer1);
-      clearTimeout(stepTimer2);
-      clearTimeout(stepTimer3);
       console.error(err);
       setExecError(err.message || 'Execution failed on sovereign node.');
     } finally {
+      clearTimeout(stepTimer1);
+      clearTimeout(stepTimer2);
+      clearTimeout(stepTimer3);
       setExecLoading(false);
     }
   };
@@ -403,7 +403,7 @@ export const AetheriumCoreAI: React.FC<AetheriumCoreAIProps> = ({
           message: userMsg.content,
           history: chatHistory,
           systemInstruction: selectedPersona.instruction,
-          modelName: 'gemini-3.8-flash'
+          modelName: 'gemini-4-hydrogen'
         })
       });
 
@@ -929,7 +929,7 @@ export const AetheriumCoreAI: React.FC<AetheriumCoreAIProps> = ({
                 <span className="size-2 rounded-full bg-emerald-500 animate-pulse" />
                 <span className="text-zinc-300 font-bold">{selectedPersona.name}</span>
                 <span className="text-zinc-650">·</span>
-                <span className="text-zinc-500">Gemini 3.8 Flash Uplink</span>
+                <span className="text-zinc-500">Gemini 4 Hydrogen Uplink</span>
               </div>
               <span className="text-[10px] text-zinc-500">
                 MESSAGES: {chatMessages.length}

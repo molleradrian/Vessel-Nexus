@@ -20,7 +20,9 @@ import {
   X,
   Radio,
   Sparkles,
-  Activity
+  Activity,
+  ChevronDown,
+  Check
 } from 'lucide-react';
 import { LogEvent } from './SystemEventLog';
 
@@ -72,8 +74,23 @@ export interface ActivePulse {
   category: string;
   size: number;
   label?: string;
+  searchText?: string;
   rippled?: boolean;
 }
+
+export type EventStreamCategory = 'all' | 'system' | 'phase' | 'view' | 'action';
+
+export const EVENT_STREAM_FILTERS: Array<{
+  id: EventStreamCategory;
+  label: string;
+  color: string;
+}> = [
+  { id: 'all', label: 'All Streams', color: '#71717a' },
+  { id: 'system', label: 'System', color: EVENT_PULSE_COLORS.system },
+  { id: 'phase', label: 'Phase', color: EVENT_PULSE_COLORS.phase },
+  { id: 'view', label: 'View', color: EVENT_PULSE_COLORS.view },
+  { id: 'action', label: 'Action', color: EVENT_PULSE_COLORS.action },
+];
 
 export interface NodeAbsorptionRipple {
   id: string;
@@ -92,17 +109,161 @@ export interface AetheriumForceGraphProps {
   onTriggerEvent?: (type: LogEvent['type'], message: string, code?: string) => void;
 }
 
+export type CategoryFilterId =
+  | 'all'
+  | 'protocol:core'
+  | 'protocol:layer'
+  | 'protocol:security'
+  | 'directive:all'
+  | 'directive:Function'
+  | 'directive:Ethics'
+  | 'directive:Objective'
+  | 'status:active'
+  | 'status:locked'
+  | 'status:canonized'
+  | 'status:pending';
+
+interface CategoryFilterOption {
+  id: CategoryFilterId;
+  label: string;
+  shortLabel: string;
+  section: 'All' | 'Protocol' | 'Directive' | 'System Status';
+  dotColor: string;
+  matches: (node: GraphNode) => boolean;
+}
+
+const CATEGORY_FILTER_OPTIONS: CategoryFilterOption[] = [
+  {
+    id: 'all',
+    label: 'All Categories',
+    shortLabel: 'All Categories',
+    section: 'All',
+    dotColor: '#71717a',
+    matches: () => true
+  },
+  {
+    id: 'protocol:core',
+    label: 'Core Law & Axioms',
+    shortLabel: 'Protocol: Core Law',
+    section: 'Protocol',
+    dotColor: '#10b981',
+    matches: (node) => node.type === 'Philosophy' || node.type === 'Axiom'
+  },
+  {
+    id: 'protocol:layer',
+    label: 'Observational & Calibration',
+    shortLabel: 'Protocol: Observational',
+    section: 'Protocol',
+    dotColor: '#38bdf8',
+    matches: (node) =>
+      node.id === 'proj_crt' ||
+      node.id === 'proj_aether_extension' ||
+      node.id === 'dir_resonance_calibration' ||
+      node.id === 'ACT-001' ||
+      Boolean(node.category?.toLowerCase().includes('protocol'))
+  },
+  {
+    id: 'protocol:security',
+    label: 'Distillation & Integrity',
+    shortLabel: 'Protocol: Integrity',
+    section: 'Protocol',
+    dotColor: '#a855f7',
+    matches: (node) =>
+      node.id === 'dir_non-distillation' ||
+      node.id === 'dir_semantic_hardening' ||
+      node.id === 'dir_the_zero-point_mandate'
+  },
+  {
+    id: 'directive:all',
+    label: 'All Directives',
+    shortLabel: 'Directives: All',
+    section: 'Directive',
+    dotColor: '#a855f7',
+    matches: (node) => node.group === 'directive'
+  },
+  {
+    id: 'directive:Function',
+    label: 'Primary Functions',
+    shortLabel: 'Directive: Function',
+    section: 'Directive',
+    dotColor: '#a855f7',
+    matches: (node) => node.group === 'directive' && node.category === 'Function'
+  },
+  {
+    id: 'directive:Ethics',
+    label: 'Ethical Guidelines',
+    shortLabel: 'Directive: Ethics',
+    section: 'Directive',
+    dotColor: '#c084fc',
+    matches: (node) => node.group === 'directive' && node.category === 'Ethics'
+  },
+  {
+    id: 'directive:Objective',
+    label: 'Long-Term Objectives',
+    shortLabel: 'Directive: Objective',
+    section: 'Directive',
+    dotColor: '#e879f9',
+    matches: (node) => node.group === 'directive' && node.category === 'Objective'
+  },
+  {
+    id: 'status:active',
+    label: 'Active / Deployed',
+    shortLabel: 'Status: Active',
+    section: 'System Status',
+    dotColor: '#10b981',
+    matches: (node) => {
+      const s = (node.status || '').toLowerCase();
+      return s.includes('active') || s.includes('deployed') || s.includes('ratified');
+    }
+  },
+  {
+    id: 'status:locked',
+    label: 'Locked & Immutable',
+    shortLabel: 'Status: Locked',
+    section: 'System Status',
+    dotColor: '#f43f5e',
+    matches: (node) => {
+      const s = (node.status || '').toLowerCase();
+      return s.includes('locked') || s.includes('immutable');
+    }
+  },
+  {
+    id: 'status:canonized',
+    label: 'Canonized / Complete',
+    shortLabel: 'Status: Canonized',
+    section: 'System Status',
+    dotColor: '#f59e0b',
+    matches: (node) => {
+      const s = (node.status || '').toLowerCase();
+      return s.includes('canonized') || s.includes('complete');
+    }
+  },
+  {
+    id: 'status:pending',
+    label: 'Pending Execution',
+    shortLabel: 'Status: Pending',
+    section: 'System Status',
+    dotColor: '#fb7185',
+    matches: (node) => (node.status || '').toLowerCase() === 'pending'
+  }
+];
+
 export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({ 
   eventLogs = [], 
   onTriggerEvent 
 }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const filterDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>('1+1=1');
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeGroup, setActiveGroup] = useState<'all' | 'philosophy' | 'directive' | 'project' | 'action'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilterId>('all');
+  const [eventCategoryFilter, setEventCategoryFilter] = useState<EventStreamCategory>('all');
+  const [inspectorTab, setInspectorTab] = useState<'node' | 'stream'>('node');
+  const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState<boolean>(false);
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [isSimulating, setIsSimulating] = useState<boolean>(true);
   const [isAutoCyclingNodes, setIsAutoCyclingNodes] = useState<boolean>(false);
@@ -275,26 +436,243 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
     return { initialNodes: nodes, initialLinks: links };
   }, []);
 
-  // Filter nodes based on active group & search query
+  const activeCategoryOption = useMemo(
+    () => CATEGORY_FILTER_OPTIONS.find(opt => opt.id === categoryFilter) || CATEGORY_FILTER_OPTIONS[0],
+    [categoryFilter]
+  );
+
+  const categoryMatchCounts = useMemo(() => {
+    const counts = new Map<CategoryFilterId, number>();
+    CATEGORY_FILTER_OPTIONS.forEach(opt => {
+      counts.set(opt.id, initialNodes.filter(opt.matches).length);
+    });
+    return counts;
+  }, [initialNodes]);
+
+  // Close category dropdown on outside click or Escape
+  useEffect(() => {
+    if (!isFilterDropdownOpen) return;
+
+    const handleClickOutside = (e: MouseEvent) => {
+      if (filterDropdownRef.current && !filterDropdownRef.current.contains(e.target as Node)) {
+        setIsFilterDropdownOpen(false);
+      }
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFilterDropdownOpen(false);
+      }
+    };
+
+    document.addEventListener('mousedown', handleClickOutside);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isFilterDropdownOpen]);
+
+  // Filter nodes based on active group, category filter & search query
   const filteredNodeIds = useMemo(() => {
     const set = new Set<string>();
     const query = searchQuery.toLowerCase().trim();
 
     initialNodes.forEach(node => {
       const matchesGroup = activeGroup === 'all' || node.group === activeGroup;
+      const matchesCategory = activeCategoryOption.matches(node);
       const matchesSearch = !query || 
         node.label.toLowerCase().includes(query) || 
         node.description.toLowerCase().includes(query) || 
         node.type.toLowerCase().includes(query) ||
-        (node.category && node.category.toLowerCase().includes(query));
+        (node.category && node.category.toLowerCase().includes(query)) ||
+        (node.status && node.status.toLowerCase().includes(query));
 
-      if (matchesGroup && matchesSearch) {
+      if (matchesGroup && matchesCategory && matchesSearch) {
         set.add(node.id);
       }
     });
 
     return set;
-  }, [initialNodes, activeGroup, searchQuery]);
+  }, [initialNodes, activeGroup, activeCategoryOption, searchQuery]);
+
+  const isNodeFilterActive = activeGroup !== 'all' || categoryFilter !== 'all' || searchQuery.trim() !== '';
+  const isIsolationFilterActive = isNodeFilterActive || eventCategoryFilter !== 'all';
+
+  // Resolve system nodes associated with a live event log
+  const resolveMatchedNodeIdsForEvent = useCallback((event: LogEvent): string[] => {
+    const textToMatch = `${event.message} ${event.code || ''} ${event.type}`.toLowerCase();
+    const matched = new Set<string>();
+
+    if (textToMatch.includes('boot') || textToMatch.includes('immutable') || textToMatch.includes('telemetry') || textToMatch.includes('csv')) {
+      matched.add('1+1=1');
+      matched.add('core_vessels');
+      matched.add('axiom_0');
+    }
+    if (textToMatch.includes('cpu') || textToMatch.includes('mem') || textToMatch.includes('warn') || textToMatch.includes('threshold')) {
+      matched.add('dir_semantic_hardening');
+      matched.add('dir_non-distillation');
+      matched.add('proj_crt');
+    }
+    if (textToMatch.includes('aco') || textToMatch.includes('phase') || textToMatch.includes('cycle') || textToMatch.includes('resonance')) {
+      matched.add('dir_resonance_calibration');
+      matched.add('dir_the_great_coalescence');
+      matched.add('axiom_1');
+    }
+    if (textToMatch.includes('utopia') || textToMatch.includes('planitia') || textToMatch.includes('nephilim') || textToMatch.includes('trajectory')) {
+      matched.add('mission_nephilim');
+      matched.add('dir_utopia_planitia_bloom');
+      matched.add('ACT-002');
+    }
+    if (textToMatch.includes('directive') || textToMatch.includes('dispatch')) {
+      matched.add('1+1=1');
+      matched.add('dir_sovereign_integration');
+      matched.add('dir_catalytic_emergence');
+    }
+    if (textToMatch.includes('crt') || textToMatch.includes('ripple')) {
+      matched.add('proj_crt');
+      matched.add('dir_semantic_hardening');
+    }
+    if (textToMatch.includes('breathe') || textToMatch.includes('zero-point')) {
+      matched.add('proj_i_am_breathe');
+      matched.add('dir_the_zero-point_mandate');
+    }
+    if (textToMatch.includes('triode') || textToMatch.includes('academy')) {
+      matched.add('proj_delta_triode');
+      matched.add('proj_academy_modules');
+    }
+    if (textToMatch.includes('aether') || textToMatch.includes('ai') || textToMatch.includes('core')) {
+      matched.add('proj_aether_extension');
+      matched.add('1+1=1');
+    }
+    if (textToMatch.includes('view') || textToMatch.includes('rotate') || textToMatch.includes('filter') || textToMatch.includes('pulse')) {
+      matched.add('1+1=1');
+      matched.add('core_vessels');
+    }
+
+    // Direct node label / id match
+    initialNodes.forEach(node => {
+      if (textToMatch.includes(node.label.toLowerCase()) || textToMatch.includes(node.id.toLowerCase())) {
+        matched.add(node.id);
+      }
+    });
+
+    return Array.from(matched);
+  }, [initialNodes]);
+
+  // Filter live event logs by event stream category, keyword search, and isolated node membership
+  const filteredEventLogs = useMemo(() => {
+    const query = searchQuery.toLowerCase().trim();
+    const hasNodeScope = activeGroup !== 'all' || categoryFilter !== 'all';
+
+    return eventLogs.filter(evt => {
+      if (eventCategoryFilter !== 'all' && evt.type !== eventCategoryFilter) {
+        return false;
+      }
+
+      const evtText = `${evt.message} ${evt.code || ''} ${evt.type} ${evt.timestamp}`.toLowerCase();
+      const mappedNodes = resolveMatchedNodeIdsForEvent(evt);
+      const hitsFilteredNode = mappedNodes.some(id => filteredNodeIds.has(id));
+
+      if (hasNodeScope && !hitsFilteredNode) {
+        return false;
+      }
+
+      if (query) {
+        const matchesKeyword = evtText.includes(query);
+        return matchesKeyword || hitsFilteredNode;
+      }
+
+      return true;
+    });
+  }, [eventLogs, eventCategoryFilter, searchQuery, activeGroup, categoryFilter, filteredNodeIds, resolveMatchedNodeIdsForEvent]);
+
+  const eventCategoryCounts = useMemo(() => {
+    const counts: Record<EventStreamCategory, number> = {
+      all: eventLogs.length,
+      system: 0,
+      phase: 0,
+      view: 0,
+      action: 0,
+    };
+    eventLogs.forEach(evt => {
+      if (evt.type in counts) {
+        counts[evt.type] += 1;
+      }
+    });
+    return counts;
+  }, [eventLogs]);
+
+  // Keep latest filter state in a ref for animation frame and ambient interval loops
+  const filterStateRef = useRef({
+    filteredNodeIds,
+    eventCategoryFilter,
+    searchQuery,
+    isNodeFilterActive,
+  });
+  useEffect(() => {
+    filterStateRef.current = {
+      filteredNodeIds,
+      eventCategoryFilter,
+      searchQuery,
+      isNodeFilterActive,
+    };
+  }, [filteredNodeIds, eventCategoryFilter, searchQuery, isNodeFilterActive]);
+
+  const handleResetAllFilters = useCallback(() => {
+    setSearchQuery('');
+    setActiveGroup('all');
+    setCategoryFilter('all');
+    setEventCategoryFilter('all');
+  }, []);
+
+  const handleSelectCategoryFilter = (nextId: CategoryFilterId) => {
+    const nextOption = CATEGORY_FILTER_OPTIONS.find(opt => opt.id === nextId) || CATEGORY_FILTER_OPTIONS[0];
+    setCategoryFilter(nextId);
+    setIsFilterDropdownOpen(false);
+
+    let effectiveGroup = activeGroup;
+    if (nextId !== 'all' && effectiveGroup !== 'all') {
+      const hasOverlap = initialNodes.some(n => n.group === effectiveGroup && nextOption.matches(n));
+      if (!hasOverlap) {
+        effectiveGroup = 'all';
+        setActiveGroup('all');
+      }
+    }
+
+    const query = searchQuery.toLowerCase().trim();
+    const matchingNodes = initialNodes.filter(node => {
+      const matchesGroup = effectiveGroup === 'all' || node.group === effectiveGroup;
+      const matchesCategory = nextOption.matches(node);
+      const matchesSearch = !query ||
+        node.label.toLowerCase().includes(query) ||
+        node.description.toLowerCase().includes(query) ||
+        node.type.toLowerCase().includes(query) ||
+        (node.category && node.category.toLowerCase().includes(query)) ||
+        (node.status && node.status.toLowerCase().includes(query));
+      return matchesGroup && matchesCategory && matchesSearch;
+    });
+
+    if (selectedNodeId && !matchingNodes.some(n => n.id === selectedNodeId)) {
+      setSelectedNodeId(matchingNodes[0]?.id ?? null);
+    } else if (!selectedNodeId && nextId !== 'all' && matchingNodes.length > 0) {
+      setSelectedNodeId(matchingNodes[0].id);
+    }
+
+    if (nextId !== 'all') {
+      onTriggerEvent?.('view', `Isolated graph nodes by ${nextOption.section}: ${nextOption.label} (${matchingNodes.length})`, 'GRAPH_FILTER');
+    }
+  };
+
+  const handleSelectGroup = (group: 'all' | 'philosophy' | 'directive' | 'project' | 'action') => {
+    setActiveGroup(group);
+    if (group !== 'all' && categoryFilter !== 'all') {
+      const hasOverlap = initialNodes.some(n => n.group === group && activeCategoryOption.matches(n));
+      if (!hasOverlap) {
+        setCategoryFilter('all');
+      }
+    }
+  };
 
   // Map of connected dependencies for each node
   const adjacencyMap = useMemo(() => {
@@ -560,19 +938,30 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
       .duration(250)
       .style('opacity', d => {
         const matchesFilter = filteredNodeIds.has(d.id);
-        if (!matchesFilter) return 0.12;
+        if (!matchesFilter) return 0.08;
 
         if (!focusId) return 1;
+        if (isIsolationFilterActive) {
+          return highlightedNodeIds.has(d.id) ? 1 : 0.78;
+        }
         return highlightedNodeIds.has(d.id) ? 1 : 0.18;
       });
 
-    // Scale up active/selected node
+    // Scale up active/selected node or isolated nodes
     svg.selectAll<SVGGElement, GraphNode>('.node-item')
       .select('circle:nth-child(2)')
       .transition()
       .duration(200)
-      .attr('stroke-width', d => (d.id === selectedNodeId ? 3.5 : 2))
-      .attr('fill', d => (d.id === selectedNodeId ? `${d.color}55` : `${d.color}22`));
+      .attr('stroke-width', d => {
+        if (d.id === selectedNodeId) return 3.5;
+        if (isIsolationFilterActive && filteredNodeIds.has(d.id)) return 2.5;
+        return 2;
+      })
+      .attr('fill', d => {
+        if (d.id === selectedNodeId) return `${d.color}55`;
+        if (isIsolationFilterActive && filteredNodeIds.has(d.id)) return `${d.color}36`;
+        return `${d.color}22`;
+      });
 
     // Update Link Opacities & Colors
     svg.selectAll<SVGLineElement, GraphLink>('.links line')
@@ -582,13 +971,18 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
         const sId = (d.source as GraphNode).id || (d.source as string);
         const tId = (d.target as GraphNode).id || (d.target as string);
 
-        if (!filteredNodeIds.has(sId) || !filteredNodeIds.has(tId)) return 0.05;
+        if (!filteredNodeIds.has(sId) || !filteredNodeIds.has(tId)) {
+          return isIsolationFilterActive ? 0.04 : 0.05;
+        }
 
-        if (!focusId) return 0.5;
+        if (!focusId) return isIsolationFilterActive ? 0.7 : 0.5;
         
         const isConnected = (sId === focusId || tId === focusId) ||
           (highlightedNodeIds.has(sId) && highlightedNodeIds.has(tId));
 
+        if (isIsolationFilterActive) {
+          return isConnected ? 0.9 : 0.45;
+        }
         return isConnected ? 0.9 : 0.08;
       })
       .attr('stroke', d => {
@@ -606,43 +1000,13 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
         return (focusId && (sId === focusId || tId === focusId)) ? 2.5 : 1.5;
       });
 
-  }, [selectedNodeId, hoveredNodeId, highlightedNodeIds, filteredNodeIds]);
+  }, [selectedNodeId, hoveredNodeId, highlightedNodeIds, filteredNodeIds, isIsolationFilterActive]);
 
   // Emit data pulse packet along links based on event keywords and type
   const spawnPulsesForEvent = useCallback((event: LogEvent) => {
     const color = EVENT_PULSE_COLORS[event.type] || '#10b981';
-    const textToMatch = `${event.message} ${event.code || ''}`.toLowerCase();
-
-    // Match relevant nodes based on content keywords
-    const matchedNodeIds: string[] = [];
-    
-    if (textToMatch.includes('boot') || textToMatch.includes('immutable')) {
-      matchedNodeIds.push('1+1=1', 'core_vessels', 'axiom_0');
-    }
-    if (textToMatch.includes('aco') || textToMatch.includes('phase') || textToMatch.includes('cycle') || textToMatch.includes('resonance')) {
-      matchedNodeIds.push('dir_resonance_calibration', 'dir_the_great_coalescence', 'axiom_1');
-    }
-    if (textToMatch.includes('utopia') || textToMatch.includes('planitia') || textToMatch.includes('nephilim') || textToMatch.includes('trajectory')) {
-      matchedNodeIds.push('mission_nephilim', 'dir_utopia_planitia_bloom', 'ACT-002');
-    }
-    if (textToMatch.includes('directive') || textToMatch.includes('dispatch')) {
-      matchedNodeIds.push('1+1=1', 'dir_sovereign_integration', 'dir_catalytic_emergence');
-    }
-    if (textToMatch.includes('crt') || textToMatch.includes('ripple')) {
-      matchedNodeIds.push('proj_crt', 'dir_semantic_hardening');
-    }
-    if (textToMatch.includes('breathe') || textToMatch.includes('zero-point')) {
-      matchedNodeIds.push('proj_i_am_breathe', 'dir_the_zero-point_mandate');
-    }
-    if (textToMatch.includes('triode') || textToMatch.includes('academy')) {
-      matchedNodeIds.push('proj_delta_triode', 'proj_academy_modules');
-    }
-    if (textToMatch.includes('aether') || textToMatch.includes('ai') || textToMatch.includes('core')) {
-      matchedNodeIds.push('proj_aether_extension', '1+1=1');
-    }
-    if (textToMatch.includes('view') || textToMatch.includes('rotate')) {
-      matchedNodeIds.push('1+1=1', 'core_vessels');
-    }
+    const textToMatch = `${event.message} ${event.code || ''} ${event.type}`.toLowerCase();
+    const matchedNodeIds = resolveMatchedNodeIdsForEvent(event);
 
     // Identify candidate links in the topology that connect to/from the matched nodes
     let candidateLinks: GraphLink[] = [];
@@ -677,11 +1041,12 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
           color,
           category: event.type,
           size: event.type === 'action' ? 4.5 : 3.5,
-          label: event.code
+          label: event.code,
+          searchText: textToMatch,
         });
       }, idx * 120);
     });
-  }, [initialLinks]);
+  }, [initialLinks, resolveMatchedNodeIdsForEvent]);
 
   // Animation frame loop for streaming pulses and absorption ripples
   useEffect(() => {
@@ -701,27 +1066,37 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
         }
       });
 
-      // 1. Process and render ripples
+      // 1. Process and render ripples (respecting active isolation filters)
+      const {
+        filteredNodeIds: activeFilteredNodes,
+        eventCategoryFilter: activeEventCat,
+        searchQuery: activeSearch,
+        isNodeFilterActive: nodeFilterOn,
+      } = filterStateRef.current;
+      const trimmedSearch = activeSearch.toLowerCase().trim();
+
       const now = performance.now();
       ripplesRef.current = ripplesRef.current.filter(r => (now - r.birthTime) < r.duration);
 
-      const rippleData = ripplesRef.current.map(r => {
-        const livePos = nodePos.get(r.nodeId);
-        const cx = livePos ? livePos.x : r.x;
-        const cy = livePos ? livePos.y : r.y;
-        const elapsed = now - r.birthTime;
-        const t = Math.min(1, elapsed / r.duration);
-        const radius = r.startRadius + (r.maxRadius - r.startRadius) * t;
-        const opacity = (1 - t) * 0.85;
-        return {
-          id: r.id,
-          cx,
-          cy,
-          radius,
-          opacity,
-          color: r.color
-        };
-      });
+      const rippleData = ripplesRef.current
+        .filter(r => !nodeFilterOn || activeFilteredNodes.has(r.nodeId))
+        .map(r => {
+          const livePos = nodePos.get(r.nodeId);
+          const cx = livePos ? livePos.x : r.x;
+          const cy = livePos ? livePos.y : r.y;
+          const elapsed = now - r.birthTime;
+          const t = Math.min(1, elapsed / r.duration);
+          const radius = r.startRadius + (r.maxRadius - r.startRadius) * t;
+          const opacity = (1 - t) * 0.85;
+          return {
+            id: r.id,
+            cx,
+            cy,
+            radius,
+            opacity,
+            color: r.color
+          };
+        });
 
       const ripSel = rippleLayerRef.current.selectAll<SVGCircleElement, any>('.ripple-item')
         .data(rippleData, d => d.id);
@@ -768,29 +1143,42 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
         pulsesRef.current = pulsesRef.current.filter(p => p.progress < 1);
       }
 
-      // Map pulse data for D3 join
-      const pulseData = pulsesRef.current.map(p => {
-        const src = nodePos.get(p.sourceId);
-        const dst = nodePos.get(p.targetId);
-        if (!src || !dst) return null;
+      // Map pulse data for D3 join, isolating by event category and node/keyword filter
+      const pulseData = pulsesRef.current
+        .filter(p => {
+          if (activeEventCat !== 'all' && p.category !== activeEventCat) {
+            return false;
+          }
+          if (nodeFilterOn) {
+            const hitsNode = activeFilteredNodes.has(p.sourceId) || activeFilteredNodes.has(p.targetId);
+            const hitsKeyword = trimmedSearch !== '' && Boolean(p.searchText?.includes(trimmedSearch));
+            if (!hitsNode && !hitsKeyword) return false;
+          }
+          return true;
+        })
+        .map(p => {
+          const src = nodePos.get(p.sourceId);
+          const dst = nodePos.get(p.targetId);
+          if (!src || !dst) return null;
 
-        const x = src.x + (dst.x - src.x) * p.progress;
-        const y = src.y + (dst.y - src.y) * p.progress;
+          const x = src.x + (dst.x - src.x) * p.progress;
+          const y = src.y + (dst.y - src.y) * p.progress;
 
-        const trailP = Math.max(0, p.progress - 0.05);
-        const tx = src.x + (dst.x - src.x) * trailP;
-        const ty = src.y + (dst.y - src.y) * trailP;
+          const trailP = Math.max(0, p.progress - 0.05);
+          const tx = src.x + (dst.x - src.x) * trailP;
+          const ty = src.y + (dst.y - src.y) * trailP;
 
-        return {
-          id: p.id,
-          x,
-          y,
-          tx,
-          ty,
-          color: p.color,
-          size: p.size
-        };
-      }).filter(Boolean);
+          return {
+            id: p.id,
+            x,
+            y,
+            tx,
+            ty,
+            color: p.color,
+            size: p.size
+          };
+        })
+        .filter(Boolean);
 
       const pSel = pulseLayerRef.current.selectAll<SVGGElement, any>('.pulse-item')
         .data(pulseData, d => d.id);
@@ -828,7 +1216,7 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
       // Throttled UI counter update (every ~200ms)
       if (timestamp - lastMetricUpdate > 200) {
         lastMetricUpdate = timestamp;
-        setActivePulseCount(pulsesRef.current.length);
+        setActivePulseCount(pulseData.length);
       }
     };
 
@@ -847,15 +1235,32 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
     }
   }, [eventLogs, isStreamingEnabled, spawnPulsesForEvent]);
 
-  // Subtle ambient pulse generator to keep graph visually alive during idle
+  // Subtle ambient pulse generator to keep graph visually alive during idle (respects active filters)
   useEffect(() => {
     if (!isStreamingEnabled) return;
 
     const ambientInterval = setInterval(() => {
-      if (pulsesRef.current.length < 2 && initialLinks.length > 0) {
-        const randLink = initialLinks[Math.floor(Math.random() * initialLinks.length)];
+      const {
+        filteredNodeIds: activeFilteredNodes,
+        eventCategoryFilter: activeEventCat,
+        isNodeFilterActive: nodeFilterOn,
+      } = filterStateRef.current;
+
+      if (pulsesRef.current.length < 2 && initialLinks.length > 0 && activeFilteredNodes.size > 0) {
+        const eligibleLinks = nodeFilterOn
+          ? initialLinks.filter(l => {
+              const sId = typeof l.source === 'object' ? (l.source as GraphNode).id : (l.source as string);
+              const tId = typeof l.target === 'object' ? (l.target as GraphNode).id : (l.target as string);
+              return activeFilteredNodes.has(sId) || activeFilteredNodes.has(tId);
+            })
+          : initialLinks;
+
+        if (eligibleLinks.length === 0) return;
+
+        const randLink = eligibleLinks[Math.floor(Math.random() * eligibleLinks.length)];
         const sId = typeof randLink.source === 'object' ? (randLink.source as GraphNode).id : (randLink.source as string);
         const tId = typeof randLink.target === 'object' ? (randLink.target as GraphNode).id : (randLink.target as string);
+        const pulseCategory = activeEventCat === 'all' ? 'system' : activeEventCat;
 
         pulsesRef.current.push({
           id: `ambient-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -863,8 +1268,8 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
           targetId: tId,
           progress: 0,
           speed: 0.009 + Math.random() * 0.006,
-          color: '#10b981',
-          category: 'system',
+          color: EVENT_PULSE_COLORS[pulseCategory] || '#10b981',
+          category: pulseCategory,
           size: 3.2
         });
       }
@@ -1031,93 +1436,267 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
         </div>
       </div>
 
-      {/* Control Bar: Filters & Search */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 mb-4">
-        
-        {/* Category Filters */}
-        <div className="flex bg-zinc-950 p-1 rounded-xl border border-zinc-800 gap-1 overflow-x-auto scrollbar-none font-mono text-[10px] uppercase font-bold">
-          {(['all', 'philosophy', 'directive', 'project', 'action'] as const).map(group => (
-            <button
-              key={group}
-              onClick={() => setActiveGroup(group)}
-              className={`px-3 py-1.5 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
-                activeGroup === group
-                  ? 'bg-zinc-800 text-white border border-zinc-700 shadow-inner'
-                  : 'text-zinc-500 hover:text-zinc-300'
-              }`}
-            >
-              {group}
-            </button>
-          ))}
-        </div>
-
-        {/* Search Input, Pulse Controls & Reset */}
-        <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative flex-1 sm:w-56 min-w-[140px]">
-            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
+      {/* Operator Keyword Search & Category Filter Toolbar */}
+      <div className="bg-zinc-950/75 border border-zinc-800/90 rounded-2xl p-3 mb-4 relative z-20 space-y-2.5">
+        {/* Top Row: Keyword Search + Node Group & Category Isolation */}
+        <div className="flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-2.5">
+          {/* Keyword Search Input */}
+          <div className="relative flex-1 xl:max-w-sm min-w-[200px]">
+            <Search className="w-3.5 h-3.5 text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search nodes or context..."
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-9 pr-8 py-1.5 text-xs text-zinc-200 font-mono placeholder-zinc-600 focus:outline-none focus:border-zinc-700"
+              onKeyDown={(e) => {
+                if (e.key === 'Escape' && searchQuery) {
+                  setSearchQuery('');
+                }
+              }}
+              aria-label="Search system nodes and live event streams"
+              placeholder="Isolate nodes or live events (e.g. resonance, CPU, CRT)..."
+              className="w-full bg-zinc-900/90 border border-zinc-800 rounded-xl pl-9 pr-24 py-1.5 text-xs text-zinc-100 font-mono placeholder-zinc-500 focus:outline-none focus:border-emerald-500/60 transition-colors"
             />
-            {searchQuery && (
+            <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+              {isIsolationFilterActive && (
+                <span className="text-[10px] font-mono text-emerald-400 tabular-nums">
+                  {filteredNodeIds.size}N · {filteredEventLogs.length}E
+                </span>
+              )}
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear keyword search"
+                  className="p-0.5 text-zinc-500 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Group Filter Tabs */}
+            <div
+              role="group"
+              aria-label="Node group filters"
+              className="flex bg-zinc-900/90 p-1 rounded-xl border border-zinc-800 gap-1 overflow-x-auto scrollbar-none font-mono text-[10px] uppercase font-bold"
+            >
+              {(['all', 'philosophy', 'directive', 'project', 'action'] as const).map(group => (
+                <button
+                  key={group}
+                  type="button"
+                  onClick={() => handleSelectGroup(group)}
+                  className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    activeGroup === group
+                      ? 'bg-zinc-800 text-white border border-zinc-700 shadow-inner'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  {group}
+                </button>
+              ))}
+            </div>
+
+            {/* Category Filter Dropdown (Protocol / Directive / System Status) */}
+            <div ref={filterDropdownRef} className="relative">
+              <div className="flex items-center">
+                <button
+                  type="button"
+                  onClick={() => setIsFilterDropdownOpen(prev => !prev)}
+                  aria-haspopup="listbox"
+                  aria-expanded={isFilterDropdownOpen}
+                  aria-label="Filter nodes by protocol, directive, or system status"
+                  className={`flex items-center gap-2 px-3 py-1.5 rounded-xl font-mono text-[11px] border transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                    categoryFilter !== 'all'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/50 shadow-[0_0_10px_rgba(16,185,129,0.15)]'
+                      : 'bg-zinc-900/90 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700'
+                  }`}
+                >
+                  <Filter className={`w-3.5 h-3.5 ${categoryFilter !== 'all' ? 'text-emerald-400' : 'text-zinc-400'}`} />
+                  <span className="font-semibold">
+                    {activeCategoryOption.shortLabel}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-300 tabular-nums">
+                    {filteredNodeIds.size}
+                  </span>
+                  <ChevronDown className={`w-3.5 h-3.5 text-zinc-400 transition-transform ${isFilterDropdownOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {categoryFilter !== 'all' && (
+                  <button
+                    type="button"
+                    onClick={() => handleSelectCategoryFilter('all')}
+                    title="Clear category filter"
+                    aria-label="Clear category filter"
+                    className="ml-1 p-1.5 rounded-lg bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer shrink-0"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {isFilterDropdownOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Category filter options"
+                  className="absolute right-0 xl:left-0 mt-2 w-72 bg-[#090d11] border border-[#1e293b] rounded-xl shadow-[0_20px_40px_rgba(0,0,0,0.85)] py-2 z-50 max-h-[360px] overflow-y-auto custom-scrollbar font-mono"
+                >
+                  {(['All', 'Protocol', 'Directive', 'System Status'] as const).map(section => {
+                    const sectionOptions = CATEGORY_FILTER_OPTIONS.filter(opt => opt.section === section);
+                    return (
+                      <div key={section} className="mb-1.5 last:mb-0">
+                        {section !== 'All' && (
+                          <div className="px-3 py-1 text-[9px] font-bold uppercase tracking-[0.16em] text-zinc-500 border-t border-zinc-800/80 mt-1 pt-2">
+                            {section}
+                          </div>
+                        )}
+                        {sectionOptions.map(opt => {
+                          const isSelected = categoryFilter === opt.id;
+                          const count = categoryMatchCounts.get(opt.id) ?? 0;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="option"
+                              aria-selected={isSelected}
+                              onClick={() => handleSelectCategoryFilter(opt.id)}
+                              className={`w-full px-3 py-2 text-left text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'bg-emerald-500/15 text-emerald-300'
+                                  : 'text-zinc-300 hover:bg-zinc-900/90 hover:text-white'
+                              }`}
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: opt.dotColor }}
+                                />
+                                <span className="truncate font-medium">{opt.label}</span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span className="text-[10px] text-zinc-500 tabular-nums">{count}</span>
+                                {isSelected && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {isIsolationFilterActive && (
               <button
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-white"
+                type="button"
+                onClick={handleResetAllFilters}
+                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700/80 text-zinc-300 hover:text-white text-[10px] font-mono font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                title="Clear all keyword, node, and event stream filters"
               >
-                <X className="w-3 h-3" />
+                <X className="w-3 h-3 text-rose-400" aria-hidden="true" />
+                <span>Reset Filters</span>
               </button>
             )}
           </div>
-
-          {/* Streaming Toggle Button */}
-          <button
-            onClick={() => setIsStreamingEnabled(!isStreamingEnabled)}
-            title={isStreamingEnabled ? "Pause Streaming Pulses" : "Resume Streaming Pulses"}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 cursor-pointer ${
-              isStreamingEnabled 
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_8px_rgba(16,185,129,0.2)]' 
-                : 'bg-zinc-950 border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'
-            }`}
-          >
-            <Radio className={`w-3.5 h-3.5 ${isStreamingEnabled ? 'text-emerald-400 animate-pulse' : ''}`} />
-            <span>{isStreamingEnabled ? 'STREAM: ON' : 'STREAM: OFF'}</span>
-          </button>
-
-          {/* Emit Test Pulse Button */}
-          <button
-            onClick={handleEmitManualPulse}
-            title="Inject Test Data Pulse Across Matrix"
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 bg-zinc-950 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 hover:bg-zinc-900 cursor-pointer shadow-sm active:scale-95"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-            <span>EMIT PULSE</span>
-          </button>
-
-          <button
-            onClick={() => setIsAutoCyclingNodes(!isAutoCyclingNodes)}
-            title="Auto Cycle Node Focus"
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-xs transition-all border shrink-0 cursor-pointer ${
-              isAutoCyclingNodes 
-                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-[0_0_10px_rgba(16,185,129,0.2)]' 
-                : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
-            }`}
-          >
-            <Compass className={`w-3.5 h-3.5 ${isAutoCyclingNodes ? 'animate-spin text-emerald-400' : ''}`} />
-            <span>{isAutoCyclingNodes ? 'CYCLING' : 'AUTO CYCLE'}</span>
-          </button>
-
-          <button
-            onClick={handleResetZoom}
-            title="Reset Zoom & Pan"
-            className="p-2 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
         </div>
 
+        {/* Bottom Row: Live Event Stream Category Filter & Graph Stream Controls */}
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pt-2 border-t border-zinc-800/70">
+          {/* Live Event Stream Category Isolation */}
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-500 flex items-center gap-1.5 shrink-0">
+              <Activity className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+              Event Stream:
+            </span>
+            <div
+              role="group"
+              aria-label="Live event stream category filters"
+              className="flex flex-wrap items-center gap-1 bg-zinc-900/90 p-1 rounded-xl border border-zinc-800 font-mono text-[10px]"
+            >
+              {EVENT_STREAM_FILTERS.map(streamOpt => {
+                const isSelected = eventCategoryFilter === streamOpt.id;
+                const count = eventCategoryCounts[streamOpt.id];
+                return (
+                  <button
+                    key={streamOpt.id}
+                    type="button"
+                    onClick={() => {
+                      setEventCategoryFilter(streamOpt.id);
+                      if (streamOpt.id !== 'all') {
+                        setInspectorTab('stream');
+                      }
+                    }}
+                    className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg transition-all cursor-pointer whitespace-nowrap ${
+                      isSelected
+                        ? 'bg-zinc-800 text-white border border-zinc-700 font-semibold'
+                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                    }`}
+                  >
+                    <span
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: streamOpt.color }}
+                    />
+                    <span>{streamOpt.label}</span>
+                    <span className="text-[9px] text-zinc-500 tabular-nums">{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Stream & Viewport Action Buttons */}
+          <div className="flex items-center gap-2 flex-wrap justify-end">
+            <button
+              type="button"
+              onClick={() => setIsStreamingEnabled(!isStreamingEnabled)}
+              title={isStreamingEnabled ? "Pause Streaming Pulses" : "Resume Streaming Pulses"}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-[11px] transition-all border shrink-0 cursor-pointer ${
+                isStreamingEnabled 
+                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 shadow-[0_0_8px_rgba(16,185,129,0.2)]' 
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-500 hover:text-zinc-300 hover:border-zinc-700'
+              }`}
+            >
+              <Radio className={`w-3.5 h-3.5 ${isStreamingEnabled ? 'text-emerald-400 animate-pulse' : ''}`} />
+              <span>{isStreamingEnabled ? 'STREAM: ON' : 'STREAM: OFF'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleEmitManualPulse}
+              title="Inject Test Data Pulse Across Matrix"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-[11px] transition-all border shrink-0 bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700 hover:bg-zinc-800 cursor-pointer shadow-sm active:scale-95"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+              <span>EMIT PULSE</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAutoCyclingNodes(!isAutoCyclingNodes)}
+              title="Auto Cycle Node Focus"
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-mono text-[11px] transition-all border shrink-0 cursor-pointer ${
+                isAutoCyclingNodes 
+                  ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-[0_0_10px_rgba(16,185,129,0.2)]' 
+                  : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700'
+              }`}
+            >
+              <Compass className={`w-3.5 h-3.5 ${isAutoCyclingNodes ? 'animate-spin text-emerald-400' : ''}`} />
+              <span>{isAutoCyclingNodes ? 'CYCLING' : 'AUTO CYCLE'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleResetZoom}
+              title="Reset Zoom & Pan"
+              aria-label="Reset zoom and pan"
+              className="p-1.5 rounded-xl bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-white hover:border-zinc-700 transition-colors cursor-pointer shrink-0"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* Main Graph Viewport + Inspector Grid Layout */}
@@ -1136,7 +1715,13 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
           {/* Real-time Streaming Telemetry HUD */}
           <div className="absolute top-4 right-4 flex items-center gap-2 bg-zinc-950/80 border border-zinc-800/90 px-2.5 py-1.5 rounded-xl backdrop-blur-md text-[10px] font-mono text-zinc-300 pointer-events-none shadow-lg">
             <span className={`w-2 h-2 rounded-full ${isStreamingEnabled ? 'bg-emerald-400 animate-pulse' : 'bg-zinc-600'}`} />
-            <span>{isStreamingEnabled ? 'STREAM: LIVE' : 'STREAM: PAUSED'}</span>
+            <span>
+              {!isStreamingEnabled
+                ? 'STREAM: PAUSED'
+                : eventCategoryFilter !== 'all'
+                ? `STREAM: ${eventCategoryFilter.toUpperCase()}`
+                : 'STREAM: LIVE'}
+            </span>
             <span className="text-zinc-600">·</span>
             <span className="text-emerald-400 font-semibold">{activePulseCount} {activePulseCount === 1 ? 'PKT' : 'PKTS'}</span>
           </div>
@@ -1144,6 +1729,7 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
           {/* Floating Zoom & Simulation Controls */}
           <div className="absolute bottom-4 left-4 flex items-center gap-1.5 bg-zinc-900/90 border border-zinc-800 p-1.5 rounded-xl backdrop-blur-md font-mono text-[10px] text-zinc-400 shadow-xl">
             <button
+              type="button"
               onClick={handleZoomIn}
               title="Zoom In"
               className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer"
@@ -1151,6 +1737,7 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
               <ZoomIn className="w-3.5 h-3.5" />
             </button>
             <button
+              type="button"
               onClick={handleZoomOut}
               title="Zoom Out"
               className="p-1.5 rounded-lg hover:bg-zinc-800 text-zinc-300 hover:text-white transition-colors cursor-pointer"
@@ -1159,6 +1746,7 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
             </button>
             <div className="h-4 w-[1px] bg-zinc-800 my-auto mx-0.5" />
             <button
+              type="button"
               onClick={toggleSimulation}
               title={isSimulating ? "Freeze Force Physics" : "Resume Physics"}
               className={`px-2 py-1 rounded-lg text-[9px] font-bold uppercase transition-colors cursor-pointer ${
@@ -1170,33 +1758,191 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
             <span className="text-[9px] text-zinc-600 px-1">{Math.round(zoomLevel * 100)}%</span>
           </div>
 
-          {/* Hint Overlay */}
-          <div className="absolute top-4 left-4 pointer-events-none text-[9px] font-mono text-zinc-600 bg-zinc-950/60 px-2.5 py-1 rounded-lg border border-zinc-900">
-            Click node to inspect dependencies • Drag to position
+          {/* Hint Overlay / Active Isolation Status */}
+          <div className="absolute top-4 left-4 flex flex-wrap items-center gap-2 pointer-events-none text-[9px] font-mono text-zinc-400 bg-zinc-950/75 px-2.5 py-1 rounded-lg border border-zinc-800/90 backdrop-blur-sm">
+            {isIsolationFilterActive ? (
+              <>
+                <span className="text-emerald-400 font-bold tabular-nums">
+                  ISOLATED: {filteredNodeIds.size}/{initialNodes.length} NODES · {filteredEventLogs.length}/{eventLogs.length} EVENTS
+                </span>
+                {categoryFilter !== 'all' && (
+                  <span className="text-zinc-500">· {activeCategoryOption.shortLabel}</span>
+                )}
+                {eventCategoryFilter !== 'all' && (
+                  <span className="text-cyan-400">· Stream: {eventCategoryFilter.toUpperCase()}</span>
+                )}
+              </>
+            ) : (
+              <span className="text-zinc-500">Click node to inspect dependencies • Drag to position</span>
+            )}
           </div>
+
+          {/* Empty Filter Overlay if 0 nodes match */}
+          {filteredNodeIds.size === 0 && (
+            <div className="absolute inset-0 flex items-center justify-center pointer-events-none p-4">
+              <div className="pointer-events-auto bg-zinc-950/95 border border-zinc-800 rounded-xl p-4 text-center max-w-xs shadow-2xl space-y-2.5">
+                <p className="text-xs font-mono text-zinc-300">
+                  No system nodes match <span className="text-emerald-400">"{searchQuery || activeCategoryOption.label}"</span>.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleResetAllFilters}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono font-semibold cursor-pointer transition-colors"
+                >
+                  Reset Isolation Filters
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Node Inspector Panel */}
-        <div className="lg:col-span-4 h-[480px] sm:h-[540px] flex flex-col">
-          {selectedNode ? (
-            <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-5 flex flex-col justify-between h-full relative overflow-hidden">
+        {/* Right Side Panel: Tabbed Node Inspector & Live Event Stream */}
+        <div className="lg:col-span-4 h-[480px] sm:h-[540px] flex flex-col bg-zinc-950 border border-zinc-800 rounded-2xl overflow-hidden">
+          {/* Inspector Mode Tabs */}
+          <div className="flex items-center gap-1 p-1.5 bg-zinc-900/80 border-b border-zinc-800/80 font-mono text-[11px] shrink-0">
+            <button
+              type="button"
+              onClick={() => setInspectorTab('node')}
+              className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                inspectorTab === 'node'
+                  ? 'bg-zinc-800 text-white font-semibold border border-zinc-700'
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+              }`}
+            >
+              <Network className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+              <span>Node Inspector</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setInspectorTab('stream')}
+              className={`flex-1 flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-xl transition-colors cursor-pointer ${
+                inspectorTab === 'stream'
+                  ? 'bg-zinc-800 text-white font-semibold border border-zinc-700'
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 text-cyan-400" aria-hidden="true" />
+              <span>Live Stream</span>
+              <span className="px-1.5 py-0.2 rounded bg-zinc-950 border border-zinc-700 text-[10px] text-zinc-300 tabular-nums">
+                {filteredEventLogs.length}
+              </span>
+            </button>
+          </div>
+
+          {inspectorTab === 'stream' ? (
+            <div className="flex-1 flex flex-col min-h-0 p-4">
+              <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-zinc-800/80 shrink-0">
+                <div>
+                  <h3 className="text-xs font-mono font-bold uppercase tracking-wider text-zinc-200">
+                    Isolated Event Stream
+                  </h3>
+                  <p className="text-[11px] text-zinc-500 mt-0.5">
+                    Click an event to focus its target node and trace its pulse
+                  </p>
+                </div>
+                {isIsolationFilterActive && (
+                  <button
+                    type="button"
+                    onClick={handleResetAllFilters}
+                    className="text-[10px] font-mono text-emerald-400 hover:underline cursor-pointer shrink-0"
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1 custom-scrollbar">
+                {filteredEventLogs.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-center px-4 text-zinc-500 space-y-2.5">
+                    <Radio className="w-7 h-7 text-zinc-700" aria-hidden="true" />
+                    <p className="text-xs font-mono text-zinc-400">
+                      {eventLogs.length === 0
+                        ? 'No live events captured yet.'
+                        : 'No events match your active keyword or category filters.'}
+                    </p>
+                    {eventLogs.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={handleEmitManualPulse}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-[11px] font-mono cursor-pointer transition-colors"
+                      >
+                        Emit Test Event
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleResetAllFilters}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 text-[11px] font-mono cursor-pointer transition-colors"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  [...filteredEventLogs].reverse().map(evt => {
+                    const evtColor = EVENT_PULSE_COLORS[evt.type] || '#10b981';
+                    const mappedNodes = resolveMatchedNodeIdsForEvent(evt);
+                    const primaryNodeId = mappedNodes.find(id => filteredNodeIds.has(id)) || mappedNodes[0] || '1+1=1';
+                    const primaryNode = initialNodes.find(n => n.id === primaryNodeId);
+
+                    return (
+                      <button
+                        key={evt.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedNodeId(primaryNodeId);
+                          spawnPulsesForEvent(evt);
+                        }}
+                        className="w-full text-left p-2.5 rounded-xl bg-zinc-900/60 hover:bg-zinc-900 border border-zinc-800/80 hover:border-zinc-700 transition-all cursor-pointer group"
+                      >
+                        <div className="flex items-center justify-between gap-2 mb-1 font-mono text-[10px]">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="w-2 h-2 rounded-full shrink-0"
+                              style={{ backgroundColor: evtColor }}
+                            />
+                            <span className="font-bold uppercase" style={{ color: evtColor }}>
+                              {evt.type}
+                            </span>
+                            {evt.code && (
+                              <span className="text-zinc-400 truncate">· {evt.code}</span>
+                            )}
+                          </div>
+                          <span className="text-zinc-500 shrink-0 tabular-nums">{evt.timestamp}</span>
+                        </div>
+                        <p className="text-[11px] text-zinc-300 leading-snug line-clamp-2">
+                          {evt.message}
+                        </p>
+                        {primaryNode && (
+                          <div className="mt-1.5 flex items-center justify-between text-[10px] font-mono text-zinc-500 group-hover:text-emerald-400 transition-colors">
+                            <span className="truncate">Target: {primaryNode.label}</span>
+                            <ArrowRight className="w-3 h-3 shrink-0" aria-hidden="true" />
+                          </div>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          ) : selectedNode ? (
+            <div className="p-5 flex flex-col justify-between flex-1 min-h-0 relative overflow-hidden">
               
               {/* Header Badge */}
-              <div>
+              <div className="flex-1 min-h-0 flex flex-col">
                 <div className="flex items-center justify-between gap-2 mb-3 pb-3 border-b border-zinc-800/80">
                   <span 
-                    className="px-2.5 py-0.5 rounded-full font-mono text-[9px] font-bold uppercase tracking-wider border"
-                    style={{
-                      backgroundColor: `${selectedNode.color}15`,
-                      borderColor: `${selectedNode.color}40`,
-                      color: selectedNode.color
-                    }}
+                    className="font-mono text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5"
+                    style={{ color: selectedNode.color }}
                   >
-                    {selectedNode.type} {selectedNode.category ? `• ${selectedNode.category}` : ''}
+                    <span className="w-2 h-2 rounded-full" style={{ backgroundColor: selectedNode.color }} />
+                    {selectedNode.type} {selectedNode.category ? `· ${selectedNode.category}` : ''}
                   </span>
 
                   <button
+                    type="button"
                     onClick={() => setSelectedNodeId(null)}
+                    aria-label="Close selected node details"
                     className="text-zinc-600 hover:text-zinc-300 cursor-pointer"
                   >
                     <X className="w-4 h-4" />
@@ -1222,18 +1968,19 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
                 </div>
 
                 {/* Connected Dependencies */}
-                <div>
+                <div className="flex-1 min-h-0 flex flex-col">
                   <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest block mb-2">
                     Connected Topological Dependencies ({selectedDependencies.length})
                   </span>
 
-                  <div className="space-y-1.5 max-h-[160px] overflow-y-auto pr-1 scrollbar-thin">
+                  <div className="space-y-1.5 flex-1 overflow-y-auto pr-1 scrollbar-thin">
                     {selectedDependencies.length === 0 ? (
                       <p className="text-xs text-zinc-600 italic">No direct connections found in current matrix.</p>
                     ) : (
                       selectedDependencies.map(dep => (
                         <button
                           key={dep.id}
+                          type="button"
                           onClick={() => setSelectedNodeId(dep.id)}
                           className="w-full text-left p-2 rounded-lg bg-zinc-900/40 hover:bg-zinc-900 border border-zinc-850 hover:border-zinc-700 transition-all text-xs flex items-center justify-between cursor-pointer group"
                         >
@@ -1255,9 +2002,10 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
               </div>
 
               {/* Inspector Footer Actions */}
-              <div className="pt-3 border-t border-zinc-850 flex items-center justify-between text-[10px] font-mono text-zinc-500">
+              <div className="pt-3 border-t border-zinc-850 flex items-center justify-between text-[10px] font-mono text-zinc-500 shrink-0">
                 <span>NODE_ID: {selectedNode.id}</span>
                 <button
+                  type="button"
                   onClick={() => setSelectedNodeId(selectedNode.id)}
                   className="text-emerald-400 hover:underline cursor-pointer"
                 >
@@ -1267,14 +2015,14 @@ export const AetheriumForceGraph: React.FC<AetheriumForceGraphProps> = ({
 
             </div>
           ) : (
-            <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-6 flex flex-col items-center justify-center text-center h-full text-zinc-600 space-y-3">
+            <div className="p-6 flex flex-col items-center justify-center text-center flex-1 text-zinc-600 space-y-3">
               <Network className="w-10 h-10 text-zinc-700 animate-pulse" />
               <div>
                 <h4 className="text-xs font-mono font-bold uppercase text-zinc-400 tracking-widest">
                   Topology Inspector
                 </h4>
                 <p className="text-xs text-zinc-500 mt-1 max-w-xs leading-relaxed font-light">
-                  Select any node in the force graph to isolate its dependency chain, review axioms, or jump to connected system projects.
+                  Select any node in the force graph to isolate its dependency chain, review axioms, or switch to the Live Stream tab.
                 </p>
               </div>
             </div>

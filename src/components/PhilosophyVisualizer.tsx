@@ -141,7 +141,9 @@ const PhilosophyVisualizer: React.FC = () => {
           <div className="flex items-center justify-between mb-4 px-1">
             <h3 className="text-[10px] font-mono text-slate-400 uppercase tracking-widest">Axiom Selector</h3>
             <button
+              type="button"
               onClick={() => setIsAutoCycling(!isAutoCycling)}
+              aria-pressed={isAutoCycling}
               className={`flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono transition-all border cursor-pointer whitespace-nowrap ${
                 isAutoCycling 
                   ? 'axiom-item-active' 
@@ -151,12 +153,12 @@ const PhilosophyVisualizer: React.FC = () => {
             >
               {isAutoCycling ? (
                 <>
-                  <Pause className="w-2.5 h-2.5 text-[#10b981]" />
+                  <Pause className="w-2.5 h-2.5 text-[#10b981]" aria-hidden="true" />
                   <span>CYCLE ON</span>
                 </>
               ) : (
                 <>
-                  <Play className="w-2.5 h-2.5 text-[#d99b38]" />
+                  <Play className="w-2.5 h-2.5 text-[#d99b38]" aria-hidden="true" />
                   <span>AUTO CYCLE</span>
                 </>
               )}
@@ -165,7 +167,9 @@ const PhilosophyVisualizer: React.FC = () => {
 
           {axiomData.map((item) => (
             <button
+              type="button"
               key={item.id}
+              aria-pressed={activeAxiom === item.id}
               onClick={() => {
                 setActiveAxiom(item.id);
                 setIsAutoCycling(false);
@@ -177,7 +181,7 @@ const PhilosophyVisualizer: React.FC = () => {
                   : 'text-slate-400 hover:text-slate-200 hover:bg-[#090a0f]/70 border border-transparent'}
               `}
             >
-              <item.icon className={`w-4 h-4 ${activeAxiom === item.id ? 'text-[#10b981]' : 'text-slate-500 group-hover:text-slate-300'}`} />
+              <item.icon className={`w-4 h-4 ${activeAxiom === item.id ? 'text-[#10b981]' : 'text-slate-500 group-hover:text-slate-300'}`} aria-hidden="true" />
               <span>{item.label}</span>
             </button>
           ))}

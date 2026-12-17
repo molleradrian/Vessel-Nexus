@@ -1,7 +1,7 @@
-import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import React, { useEffect, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { ProjectDetails, ActionItem } from '../types';
-import { X, Shield, Target, Activity, Cpu, Zap, Globe } from 'lucide-react';
+import { X, Shield, Target, Activity, Cpu, Zap, Globe, Check } from 'lucide-react';
 
 interface ProjectModalProps {
   name: string;
@@ -12,13 +12,28 @@ interface ProjectModalProps {
 }
 
 const ProjectModal: React.FC<ProjectModalProps> = ({ name, data, relatedActions, sourceNode, onClose }) => {
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const [synthesized, setSynthesized] = useState(false);
+
   useEffect(() => {
+    closeButtonRef.current?.focus();
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
   }, [onClose]);
+
+  const handleSynthesizeNode = async () => {
+    const payload = JSON.stringify({ project: name, sourceNode, ...data, relatedActions }, null, 2);
+    try {
+      await navigator.clipboard.writeText(payload);
+      setSynthesized(true);
+      window.setTimeout(() => setSynthesized(false), 2500);
+    } catch {
+      setSynthesized(false);
+    }
+  };
 
   const isPriority = name === 'aether_extension';
 
@@ -35,6 +50,9 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ name, data, relatedActions,
       
       {/* Modal Container */}
       <motion.div 
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-modal-title"
         initial={{ opacity: 0, scale: 0.95, y: 20 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         exit={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -43,7 +61,7 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ name, data, relatedActions,
       >
         {/* Tech Header */}
         <div className="px-6 py-6 border-b border-zinc-800 bg-zinc-900/40 relative overflow-hidden shrink-0">
-           <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
+           <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none" aria-hidden="true">
               <Cpu className="w-32 h-32 text-white" />
            </div>
 
@@ -53,15 +71,18 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ name, data, relatedActions,
                     <div className={`w-2 h-2 rounded-full ${isPriority ? 'bg-emerald-500 animate-pulse shadow-[0_0_8px_#10b981]' : 'bg-zinc-600'}`} />
                     <span className="text-[10px] font-mono text-zinc-500 uppercase tracking-widest">Project_Nexus // Source</span>
                  </div>
-                 <h2 className="text-2xl md:text-3xl font-black text-white uppercase tracking-tighter">
+                 <h2 id="project-modal-title" className="text-2xl md:text-3xl font-black text-white uppercase tracking-tighter">
                    {name.replace(/_/g, ' ')}
                  </h2>
               </div>
               <button 
+                ref={closeButtonRef}
+                type="button"
                 onClick={onClose} 
-                className="text-zinc-500 hover:text-white transition-all p-2 hover:bg-zinc-800/50 rounded-lg border border-transparent hover:border-zinc-700 active:scale-95"
+                aria-label="Close project details"
+                className="text-zinc-500 hover:text-white transition-all p-2 hover:bg-zinc-800/50 rounded-lg border border-transparent hover:border-zinc-700 active:scale-95 cursor-pointer"
               >
-                <X className="w-6 h-6" />
+                <X className="w-6 h-6" aria-hidden="true" />
               </button>
            </div>
 
@@ -234,12 +255,25 @@ const ProjectModal: React.FC<ProjectModalProps> = ({ name, data, relatedActions,
         {/* Action Footer */}
         <div className="p-6 md:p-8 border-t border-zinc-800 bg-zinc-900/20 shrink-0">
            <div className="flex gap-3">
-              <button className="flex-[2] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-mono text-[11px] h-11 px-6 rounded-xl border border-zinc-800 uppercase tracking-[0.2em] transition-all hover:border-zinc-600 active:scale-[0.98]">
-                Synthesize_Node
+              <button
+                type="button"
+                onClick={() => void handleSynthesizeNode()}
+                aria-label="Copy project JSON specification to clipboard"
+                className="flex-[2] bg-zinc-900 hover:bg-zinc-800 text-zinc-300 font-mono text-[11px] h-11 px-6 rounded-xl border border-zinc-800 uppercase tracking-[0.2em] transition-all hover:border-zinc-600 active:scale-[0.98] cursor-pointer inline-flex items-center justify-center gap-2"
+              >
+                {synthesized ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-400" aria-hidden="true" />
+                    <span className="text-emerald-400">Copied_Node_JSON</span>
+                  </>
+                ) : (
+                  <span>Synthesize_Node</span>
+                )}
               </button>
               <button 
+                type="button"
                 onClick={onClose}
-                className="flex-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 font-mono text-[11px] h-11 px-6 rounded-xl border border-emerald-500/30 uppercase tracking-[0.2em] transition-all hover:border-emerald-500/50 active:scale-[0.98]"
+                className="flex-1 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-500 font-mono text-[11px] h-11 px-6 rounded-xl border border-emerald-500/30 uppercase tracking-[0.2em] transition-all hover:border-emerald-500/50 active:scale-[0.98] cursor-pointer"
               >
                 Close
               </button>

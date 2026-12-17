@@ -44,6 +44,17 @@ export const TermTooltip: React.FC<TermTooltipProps> = ({
     setIsOpen(!isOpen);
   };
 
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      e.stopPropagation();
+      handleMouseEnter();
+      setIsOpen(prev => !prev);
+    } else if (e.key === 'Escape') {
+      setIsOpen(false);
+    }
+  };
+
   if (!termDef) {
     return <span className={className}>{children || termKey}</span>;
   }
@@ -61,8 +72,15 @@ export const TermTooltip: React.FC<TermTooltipProps> = ({
   return (
     <span
       ref={triggerRef}
+      role="button"
+      tabIndex={0}
+      aria-expanded={isOpen}
+      aria-label={`${termDef.term}: show definition`}
       onMouseEnter={handleMouseEnter}
       onMouseLeave={handleMouseLeave}
+      onFocus={handleMouseEnter}
+      onBlur={handleMouseLeave}
+      onKeyDown={handleKeyDown}
       onClick={toggleOpen}
       className={`relative inline-flex items-center gap-1 cursor-help group/term border-b border-dotted border-emerald-500/50 hover:border-emerald-400 transition-colors ${className}`}
     >
@@ -71,7 +89,7 @@ export const TermTooltip: React.FC<TermTooltipProps> = ({
       </span>
 
       {inlineIndicator && (
-        <span className="inline-flex items-center justify-center w-3.5 h-3.5 text-[9px] font-mono text-emerald-400/80 group-hover/term:text-emerald-300 bg-emerald-950/50 border border-emerald-800/40 rounded-full transition-transform group-hover/term:scale-110">
+        <span aria-hidden="true" className="inline-flex items-center justify-center w-3.5 h-3.5 text-[9px] font-mono text-emerald-400/80 group-hover/term:text-emerald-300 bg-emerald-950/50 border border-emerald-800/40 rounded-full transition-transform group-hover/term:scale-110">
           ?
         </span>
       )}
@@ -80,6 +98,7 @@ export const TermTooltip: React.FC<TermTooltipProps> = ({
       <AnimatePresence>
         {isOpen && (
           <motion.div
+            role="tooltip"
             initial={{ opacity: 0, y: tooltipPos === 'top' ? 8 : -8, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: tooltipPos === 'top' ? 4 : -4, scale: 0.96 }}

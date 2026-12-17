@@ -1,11 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { 
-  signInWithPopup, 
-  GoogleAuthProvider, 
-  onAuthStateChanged, 
-  signOut,
-  User 
-} from 'firebase/auth';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   Folder, 
   File, 
@@ -28,14 +21,10 @@ import {
   X,
   Loader2
 } from 'lucide-react';
-import { auth } from '../firebase';
+import { useFirebase } from '../contexts/FirebaseContext';
+import { isSafeHttpUrl } from '../firebase';
 
-// Provider with Drive Scopes requested by user
-const provider = new GoogleAuthProvider();
-provider.addScope('https://www.googleapis.com/auth/drive');
-provider.addScope('https://www.googleapis.com/auth/drive.file');
-provider.addScope('https://www.googleapis.com/auth/drive.readonly');
-provider.addScope('https://www.googleapis.com/auth/drive.metadata.readonly');
+const MAX_DRIVE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB client memory limit
 
 interface DriveFile {
   id: string;
@@ -48,10 +37,18 @@ interface DriveFile {
 }
 
 export const GoogleDriveExplorer: React.FC = () => {
-  const [user, setUser] = useState<User | null>(null);
-  const [token, setToken] = useState<string | null>(null);
+  const {
+    user,
+    authReady,
+    authLoading,
+    authError,
+    driveAccessToken: token,
+    signInWithDriveAccess,
+    logout,
+    clearAuthError,
+  } = useFirebase();
+
   const [loading, setLoading] = useState(false);
-  const [authChecking, setAuthChecking] = useState(true);
   const [files, setFiles] = useState<DriveFile[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [fileTypeFilter, setFileTypeFilter] = useState('all');
@@ -78,58 +75,10 @@ export const GoogleDriveExplorer: React.FC = () => {
   // Status message
   const [errMessage, setErrMessage] = useState<string | null>(null);
 
-  // Listen to Auth State
-  useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      if (currentUser) {
-        setUser(currentUser);
-        // Firebase token is cached on sign in. On reload/auto-sign-in we might need 
-        // to re-auth or retrieve it. For custom scopes, we re-verify or handle token expiration.
-      } else {
-        setUser(null);
-        setToken(null);
-      }
-      setAuthChecking(false);
-    });
-    return () => unsubscribe();
-  }, []);
+  const isBusy = loading || authLoading;
+  const activeError = errMessage || authError;
 
-  const handleSignIn = async () => {
-    setLoading(true);
-    setErrMessage(null);
-    try {
-      const result = await signInWithPopup(auth, provider);
-      const credential = GoogleAuthProvider.credentialFromResult(result);
-      if (credential?.accessToken) {
-        setToken(credential.accessToken);
-        setUser(result.user);
-        fetchFiles(credential.accessToken);
-      } else {
-        throw new Error("Could not extract access token from Google sign in");
-      }
-    } catch (err: any) {
-      console.error('Sign-in failed:', err);
-      setErrMessage(err.message || 'Login sequence failed. Verify your details and network connection.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSignOut = async () => {
-    setLoading(true);
-    try {
-      await signOut(auth);
-      setFiles([]);
-      setToken(null);
-      setUser(null);
-    } catch (err: any) {
-      console.error('Sign-out failed:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const fetchFiles = async (accessToken = token) => {
+  const fetchFiles = useCallback(async (accessToken = token) => {
     if (!accessToken) return;
     setLoading(true);
     setErrMessage(null);
@@ -146,9 +95,8 @@ export const GoogleDriveExplorer: React.FC = () => {
 
       if (!response.ok) {
         if (response.status === 401) {
-          // Token expired, clear token to prompt re-login
-          setToken(null);
-          throw new Error("Access token expired. Please connect again.");
+          setFiles([]);
+          throw new Error("Drive access token expired. Click Sign in with Google to reconnect.");
         }
         const errBody = await response.json();
         throw new Error(errBody.error?.message || 'Failed fetching files from Google Drive');
@@ -162,14 +110,37 @@ export const GoogleDriveExplorer: React.FC = () => {
     } finally {
       setLoading(false);
     }
+  }, [token]);
+
+  const handleSignIn = async () => {
+    setErrMessage(null);
+    clearAuthError();
+    const result = await signInWithDriveAccess();
+    if (result?.accessToken) {
+      void fetchFiles(result.accessToken);
+    }
   };
 
-  // Trigger file list when connected
+  const handleSignOut = async () => {
+    setLoading(true);
+    try {
+      await logout();
+      setFiles([]);
+      setSelectedFile(null);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Trigger file list when Drive OAuth token becomes active, reset on disconnect
   useEffect(() => {
     if (token) {
-      fetchFiles(token);
+      void fetchFiles(token);
+    } else {
+      setFiles([]);
+      setSelectedFile(null);
     }
-  }, [token]);
+  }, [token, fetchFiles]);
 
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -251,85 +222,75 @@ export const GoogleDriveExplorer: React.FC = () => {
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      uploadFileToDrive(e.target.files[0]);
+    const chosen = e.target.files?.[0];
+    e.target.value = '';
+    if (chosen) {
+      void uploadFileToDrive(chosen);
     }
   };
 
   const uploadFileToDrive = async (file: File) => {
     if (!token) return;
+    if (file.size > MAX_DRIVE_UPLOAD_BYTES) {
+      setUploadMessage({
+        type: 'error',
+        text: 'File exceeds the 20 MB browser upload limit.',
+      });
+      return;
+    }
+
     setUploading(true);
     setUploadMessage(null);
+
     try {
-      // Define metadata
+      const arrayBuffer = await file.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      let binaryString = '';
+      const chunkSize = 8192;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const chunk = bytes.subarray(i, i + chunkSize);
+        binaryString += String.fromCharCode.apply(null, Array.from(chunk));
+      }
+      const base64Data = btoa(binaryString);
+
+      const safeMimeType = (file.type || 'application/octet-stream').replace(/[\r\n]/g, '');
       const metadata = {
         name: file.name,
-        mimeType: file.type || 'application/octet-stream',
+        mimeType: safeMimeType,
       };
 
-      // Create boundary block for multipart body
       const boundary = 'vessel_nexus_boundary';
       const delimiter = `\r\n--${boundary}\r\n`;
       const closeDelim = `\r\n--${boundary}--`;
 
-      // Read file content as base64 or text
-      const reader = new FileReader();
-      reader.onload = async (e) => {
-        const fileContent = e.target?.result;
-        if (!fileContent) {
-          setUploadMessage({ type: 'error', text: 'Error reading file content' });
-          setUploading(false);
-          return;
-        }
+      const multipartBody =
+        delimiter +
+        'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
+        JSON.stringify(metadata) +
+        delimiter +
+        'Content-Type: ' + safeMimeType + '\r\n' +
+        'Content-Transfer-Encoding: base64\r\n\r\n' +
+        base64Data +
+        closeDelim;
 
-        // We use binary construction
-        const arrayBuffer = fileContent as ArrayBuffer;
-        const bytes = new Uint8Array(arrayBuffer);
-        let binaryString = '';
-        const chunkSize = 8192; // Process in chunks to prevent calling String.fromCharCode with too many arguments
-        for (let i = 0; i < bytes.length; i += chunkSize) {
-          const chunk = bytes.subarray(i, i + chunkSize);
-          binaryString += String.fromCharCode.apply(null, Array.from(chunk));
-        }
-        const base64Data = btoa(binaryString);
+      const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': `multipart/related; boundary=${boundary}`,
+        },
+        body: multipartBody,
+      });
 
-        // Standard multipart request
-        const multipartBody = 
-          delimiter +
-          'Content-Type: application/json; charset=UTF-8\r\n\r\n' +
-          JSON.stringify(metadata) +
-          delimiter +
-          'Content-Type: ' + (file.type || 'application/octet-stream') + '\r\n' +
-          'Content-Transfer-Encoding: base64\r\n\r\n' +
-          base64Data +
-          closeDelim;
+      if (!response.ok) {
+        throw new Error('Upload error. File size could exceed available capacity or permissions are missing.');
+      }
 
-        const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': `multipart/related; boundary=${boundary}`,
-          },
-          body: multipartBody
-        });
-
-        if (!response.ok) {
-          throw new Error('Upload error. File size could exceed available capacity or permissions are missing.');
-        }
-
-        setUploadMessage({ type: 'success', text: `Successfully compiled and pushed: ${file.name}` });
-        fetchFiles(token);
-        setUploading(false);
-      };
-
-      reader.onerror = () => {
-        throw new Error('File reading failed');
-      };
-      
-      reader.readAsArrayBuffer(file);
-
+      setUploadMessage({ type: 'success', text: `Successfully compiled and pushed: ${file.name}` });
+      void fetchFiles(token);
     } catch (err: any) {
-      setUploadMessage({ type: 'error', text: err.message || 'Could not upload file' });
+      setUploadMessage({ type: 'error', text: err?.message || 'Could not upload file' });
+    } finally {
       setUploading(false);
     }
   };
@@ -375,7 +336,7 @@ export const GoogleDriveExplorer: React.FC = () => {
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   };
 
-  if (authChecking) {
+  if (!authReady) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[400px] border border-zinc-800 bg-zinc-950/40 rounded-2xl p-8 backdrop-blur-sm">
         <Loader2 className="size-8 text-emerald-400 animate-spin mb-4" />
@@ -407,51 +368,63 @@ export const GoogleDriveExplorer: React.FC = () => {
           <div>
             {!token ? (
               <button 
+                type="button"
                 onClick={handleSignIn}
-                disabled={loading}
+                disabled={isBusy}
+                aria-label="Sign in with Google to access Google Drive"
                 className="gsi-material-button hover:scale-[1.02] active:scale-[0.98] transition shadow-[0_4px_20px_rgba(0,0,0,0.4)]"
                 id="drive-gsi-btn"
               >
                 <div className="gsi-material-button-state"></div>
                 <div className="gsi-material-button-content-wrapper">
                   <div className="gsi-material-button-icon">
-                    <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: "block" }}>
-                      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
-                      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
-                      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
-                      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
-                      <path fill="none" d="M0 0h48v48H0z"></path>
-                    </svg>
+                    {isBusy ? (
+                      <Loader2 className="size-4 animate-spin text-zinc-700" aria-hidden="true" />
+                    ) : (
+                      <svg version="1.1" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" style={{ display: "block" }} aria-hidden="true">
+                        <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"></path>
+                        <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"></path>
+                        <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"></path>
+                        <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"></path>
+                        <path fill="none" d="M0 0h48v48H0z"></path>
+                      </svg>
+                    )}
                   </div>
-                  <span className="gsi-material-button-contents font-semibold font-mono text-xs">Sign in with Google</span>
+                  <span className="gsi-material-button-contents font-semibold font-mono text-xs">
+                    {isBusy ? 'Connecting...' : user ? 'Authorize Drive Access' : 'Sign in with Google'}
+                  </span>
                 </div>
               </button>
             ) : (
               <div className="flex items-center gap-4 bg-zinc-950/60 border border-zinc-800 p-2.5 rounded-xl">
-                {user?.photoURL && (
-                  <img src={user.photoURL} alt="Avatar" className="size-8 rounded-full border border-emerald-500/20" />
+                {isSafeHttpUrl(user?.photoURL) && (
+                  <img src={user.photoURL} alt="Operator avatar" referrerPolicy="no-referrer" className="size-8 rounded-full border border-emerald-500/20" />
                 )}
                 <div className="text-left font-mono">
                   <span className="block text-xs font-bold text-white max-w-[120px] truncate">{user?.displayName || 'Active Agent'}</span>
-                  <span className="block text-[10px] text-emerald-400">STATUS: RE-CONNECTED</span>
+                  <span className="block text-[10px] text-emerald-400">STATUS: CONNECTED</span>
                 </div>
                 <div className="flex items-center gap-1.5 border-l border-zinc-800 pl-3">
                   <button 
+                    type="button"
                     onClick={() => fetchFiles(token)}
                     disabled={loading}
-                    className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-white transition"
+                    aria-label="Synchronize Google Drive files"
+                    className="p-1.5 hover:bg-zinc-800 rounded-lg text-zinc-400 hover:text-white transition cursor-pointer"
                     title="Synchronize Files"
                     id="drive-refresh-btn"
                   >
-                    <RefreshCw className={`size-4 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
+                    <RefreshCw className={`size-4 ${loading ? 'animate-spin text-emerald-400' : ''}`} aria-hidden="true" />
                   </button>
                   <button 
+                    type="button"
                     onClick={handleSignOut}
-                    className="p-1.5 hover:bg-red-500/10 rounded-lg text-zinc-400 hover:text-red-400 transition"
+                    aria-label="Disconnect Google Drive account"
+                    className="p-1.5 hover:bg-red-500/10 rounded-lg text-zinc-400 hover:text-red-400 transition cursor-pointer"
                     title="Disconnect Node"
                     id="drive-logout-btn"
                   >
-                    <LogOut className="size-4" />
+                    <LogOut className="size-4" aria-hidden="true" />
                   </button>
                 </div>
               </div>
@@ -460,15 +433,20 @@ export const GoogleDriveExplorer: React.FC = () => {
         </div>
       </div>
 
-      {errMessage && (
-        <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 flex gap-3 text-red-400 text-xs font-mono items-start">
-          <AlertTriangle className="size-4 shrink-0 mt-0.5" />
+      {activeError && (
+        <div role="alert" className="bg-red-500/10 border border-red-500/20 rounded-xl p-4 flex gap-3 text-red-400 text-xs font-mono items-start">
+          <AlertTriangle className="size-4 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
             <span className="font-bold">EXCURSION EVENT DETECTED:</span>
-            <p className="text-zinc-300 font-sans">{errMessage}</p>
+            <p className="text-zinc-300 font-sans">{activeError}</p>
           </div>
-          <button onClick={() => setErrMessage(null)} className="ml-auto text-red-400/50 hover:text-red-400 transition">
-            <X className="size-4" />
+          <button
+            type="button"
+            onClick={() => { setErrMessage(null); clearAuthError(); }}
+            aria-label="Dismiss Google Drive notice"
+            className="ml-auto text-red-400/50 hover:text-red-400 transition cursor-pointer"
+          >
+            <X className="size-4" aria-hidden="true" />
           </button>
         </div>
       )}
@@ -610,7 +588,7 @@ export const GoogleDriveExplorer: React.FC = () => {
                         
                         {/* Actions */}
                         <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition duration-150">
-                          {file.webViewLink && (
+                          {isSafeHttpUrl(file.webViewLink) && (
                             <a 
                               href={file.webViewLink} 
                               target="_blank" 
@@ -682,7 +660,7 @@ export const GoogleDriveExplorer: React.FC = () => {
                         <td className="py-3 px-4 text-zinc-500">{new Date(file.modifiedTime).toLocaleDateString()}</td>
                         <td className="py-3 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                           <div className="flex items-center justify-end gap-1.5">
-                            {file.webViewLink && (
+                            {isSafeHttpUrl(file.webViewLink) && (
                               <a 
                                 href={file.webViewLink} 
                                 target="_blank" 
@@ -806,7 +784,7 @@ export const GoogleDriveExplorer: React.FC = () => {
                     </div>
                   </div>
 
-                  {selectedFile.webViewLink && (
+                  {isSafeHttpUrl(selectedFile.webViewLink) && (
                     <a 
                       href={selectedFile.webViewLink}
                       target="_blank"
@@ -842,20 +820,23 @@ export const GoogleDriveExplorer: React.FC = () => {
           <Folder className="size-12 text-zinc-700 mb-4" />
           <h3 className="text-sm font-bold text-white font-mono uppercase mb-2">Workspace Ingress Blocked</h3>
           <p className="text-xs text-zinc-500 font-mono max-w-md leading-relaxed mb-6">
-            A secure OAuth session must be connected with permission to browse, compose or delete archives from Google Drive.
+            {user
+              ? `Signed in as ${user.email || user.displayName}. Grant Google Drive scope permission to browse, compose, or manage workspace archives.`
+              : 'A secure OAuth session must be connected with permission to browse, compose or delete archives from Google Drive.'}
           </p>
           <button 
+            type="button"
             onClick={handleSignIn}
-            disabled={loading}
-            className="px-5 py-2.5 bg-emerald-500 text-zinc-950 hover:bg-emerald-400 active:scale-[0.97] transition font-bold font-mono text-xs rounded-xl flex items-center gap-2 disabled:opacity-50"
+            disabled={isBusy}
+            className="px-5 py-2.5 bg-emerald-500 text-zinc-950 hover:bg-emerald-400 active:scale-[0.97] transition font-bold font-mono text-xs rounded-xl flex items-center gap-2 disabled:opacity-50 cursor-pointer"
             id="drive-connect-btn"
           >
-            {loading ? (
-              <Loader2 className="size-4 animate-spin text-zinc-950" />
+            {isBusy ? (
+              <Loader2 className="size-4 animate-spin text-zinc-950" aria-hidden="true" />
             ) : (
-              <Plus className="size-4 text-zinc-950" />
+              <Plus className="size-4 text-zinc-950" aria-hidden="true" />
             )}
-            <span>CONNECT GOOGLE DRIVE PROTOCOL</span>
+            <span>{user ? 'GRANT GOOGLE DRIVE ACCESS' : 'CONNECT GOOGLE DRIVE PROTOCOL'}</span>
           </button>
         </div>
       )}

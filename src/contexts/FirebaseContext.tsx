@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import {
   User,
   onAuthStateChanged,
   signInWithPopup,
   signOut,
+  GoogleAuthProvider,
 } from 'firebase/auth';
 import {
   doc,
@@ -16,6 +17,8 @@ import {
   auth,
   db,
   googleProvider,
+  createDriveGoogleProvider,
+  formatFirebaseAuthError,
   testConnection,
   handleFirestoreError,
   OperationType,
@@ -29,8 +32,10 @@ interface FirebaseContextValue {
   isAuthenticated: boolean;
   authLoading: boolean;
   authError: string | null;
+  driveAccessToken: string | null;
   connectionStatus: 'checking' | 'connected' | 'offline' | 'error';
   signInWithGoogle: () => Promise<User | null>;
+  signInWithDriveAccess: () => Promise<{ user: User; accessToken: string } | null>;
   logout: () => Promise<void>;
   clearAuthError: () => void;
 }
@@ -42,7 +47,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [authReady, setAuthReady] = useState(false);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<'checking' | 'connected' | 'offline' | 'error'>('checking');
+  const signingInRef = useRef(false);
 
   // Verify Firestore connectivity on mount
   useEffect(() => {
@@ -117,22 +124,50 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setAuthReady(true);
       if (currentUser) {
         void syncUserProfile(currentUser);
+      } else {
+        // Clear in-memory Drive OAuth token immediately on sign-out
+        setDriveAccessToken(null);
       }
     });
     return () => unsubscribe();
   }, [syncUserProfile]);
 
   const signInWithGoogle = useCallback(async (): Promise<User | null> => {
+    if (signingInRef.current) return null;
+    signingInRef.current = true;
     setAuthLoading(true);
     setAuthError(null);
     try {
       const result = await signInWithPopup(auth, googleProvider);
       return result.user;
-    } catch (err: any) {
-      const message = err?.message || 'Google Sign-In failed.';
-      setAuthError(message);
+    } catch (err: unknown) {
+      setAuthError(formatFirebaseAuthError(err));
       return null;
     } finally {
+      signingInRef.current = false;
+      setAuthLoading(false);
+    }
+  }, []);
+
+  const signInWithDriveAccess = useCallback(async (): Promise<{ user: User; accessToken: string } | null> => {
+    if (signingInRef.current) return null;
+    signingInRef.current = true;
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const driveProvider = createDriveGoogleProvider();
+      const result = await signInWithPopup(auth, driveProvider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (!credential?.accessToken) {
+        throw new Error('Could not extract Google Drive access token from sign-in response.');
+      }
+      setDriveAccessToken(credential.accessToken);
+      return { user: result.user, accessToken: credential.accessToken };
+    } catch (err: unknown) {
+      setAuthError(formatFirebaseAuthError(err));
+      return null;
+    } finally {
+      signingInRef.current = false;
       setAuthLoading(false);
     }
   }, []);
@@ -142,8 +177,9 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setAuthError(null);
     try {
       await signOut(auth);
-    } catch (err: any) {
-      setAuthError(err?.message || 'Sign-out failed.');
+      setDriveAccessToken(null);
+    } catch (err: unknown) {
+      setAuthError(formatFirebaseAuthError(err));
     } finally {
       setAuthLoading(false);
     }
@@ -159,8 +195,10 @@ export const FirebaseProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isAuthenticated: Boolean(user),
         authLoading,
         authError,
+        driveAccessToken,
         connectionStatus,
         signInWithGoogle,
+        signInWithDriveAccess,
         logout,
         clearAuthError,
       }}

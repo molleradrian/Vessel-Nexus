@@ -174,6 +174,66 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidDay2ActionsProgress(data, userId) {
+      return data.keys().hasAll(['userId', 'completedActionIds', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'completedActionIds', 'updatedAt']) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.completedActionIds is list &&
+        data.completedActionIds.size() <= 50 &&
+        (
+          data.completedActionIds.size() == 0 ||
+          (
+            data.completedActionIds[0] is string &&
+            data.completedActionIds[0].size() >= 1 &&
+            data.completedActionIds[0].size() <= 32
+          )
+        ) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDay2CustomAction(data, userId, actionId) {
+      return data.keys().hasAll([
+          'userId',
+          'actionId',
+          'title',
+          'description',
+          'leverage',
+          'completed',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'userId',
+          'actionId',
+          'title',
+          'description',
+          'leverage',
+          'completed',
+          'createdAt',
+          'updatedAt'
+        ]) &&
+        data.userId is string &&
+        data.userId == request.auth.uid &&
+        data.userId == userId &&
+        isValidId(data.userId) &&
+        data.actionId is string &&
+        data.actionId == actionId &&
+        isValidId(data.actionId) &&
+        data.title is string &&
+        data.title.size() >= 1 &&
+        data.title.size() <= 160 &&
+        data.description is string &&
+        data.description.size() <= 600 &&
+        data.leverage is string &&
+        data.leverage in ['Critical', 'High', 'Essential'] &&
+        data.completed is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // 1. Private Operator Profile (PII Isolated)
     match /users/{userId}/private/profile {
       allow get: if isOwner(userId) && isValidId(userId);
@@ -234,6 +294,45 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['completedTaskIds', 'updatedAt']);
       allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 5. Day 2 High-Leverage Actions Checklist Progression
+    match /users/{userId}/progress/day2_actions {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidDay2ActionsProgress(incoming(), userId) &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidDay2ActionsProgress(incoming(), userId) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['completedActionIds', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // 6. Operator-Created Day 2 Custom Action Items
+    match /users/{userId}/day2_custom_actions/{actionId} {
+      allow get: if isOwner(userId) && isValidId(userId) && isValidId(actionId);
+      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(actionId) &&
+        isValidDay2CustomAction(incoming(), userId, actionId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidId(actionId) &&
+        isValidDay2CustomAction(incoming(), userId, actionId) &&
+        incoming().userId == existing().userId &&
+        incoming().actionId == existing().actionId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'leverage', 'completed', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId) && isValidId(actionId) && existing().userId == request.auth.uid;
     }
   }
 }
